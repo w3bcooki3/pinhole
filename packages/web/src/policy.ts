@@ -12,7 +12,7 @@ import type { Snap } from './data.js';
 import { iconSvg } from './graph.js';
 import { btn, empty, sevPill } from './ui.js';
 
-/** The example in fixtures/policies/09-policy.json, which matches the demo's "orders" estate. */
+/** The example in fixtures/policies/09-policy.json, which matches the sample's orders service (production us-west-2). */
 export const EXAMPLE_POLICY = `{
   "groups": {
     "databases": { "names": ["orders-db"] },

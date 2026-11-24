@@ -1,4 +1,4 @@
-// Demo environment shown by the web console before you load your own data.
+// Sample data shown by the web console until you load your own.
 // Built from the fixtures; every account ID and address is a documentation
 // value, not a real resource.
 import { readFileSync } from 'node:fs';
@@ -8,9 +8,8 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const fx = (n) => JSON.parse(readFileSync(join(root, 'fixtures', n, 'snapshot.json'), 'utf8'));
 
-// ---------------------------------------------------------------- demo data
-// A richer environment for the prototypes, built from fixture 06. Example data
-// only: account IDs and addresses are documentation values.
+// ---------------------------------------------------------------- sample data
+// production us-east-1, built from fixture 06 with eight more servers.
 function richProd() {
   const s = fx('06-public-ip-without-igw-route');
   s.accountId = '111122223333';
@@ -62,9 +61,6 @@ function richProdEarlier() {
   s.ec2.SecurityGroupRules.push({ SecurityGroupRuleId: 'sgr-0prometheus01', GroupId: 'sg-grafana-ops', IsEgress: false, IpProtocol: 'tcp', FromPort: 9090, ToPort: 9090, CidrIpv4: '0.0.0.0/0', Description: 'Prometheus' });
   return s;
 }
-// Two accounts linked by VPC peering (fixture 11), moved to eu-central-1 so
-// they do not collide with the other demo scopes.
-const linked = (file) => JSON.parse(readFileSync(join(root, 'fixtures', '11-cross-account-peering', file), 'utf8').replaceAll('us-east-1', 'eu-central-1'));
 // Fixture 10 plus a dual-stack ALB with no public IPv4: reachable over IPv6 only.
 function edge() {
   const s = fx('10-ipv6-exposure');
@@ -83,20 +79,68 @@ function edge() {
 /** A fixture moved to another account and region, ARNs and zone names included. */
 const moved = (s, account, region) => JSON.parse(JSON.stringify(s).replaceAll('111122223333', account).replaceAll('us-east-1', region));
 const withScope = (s, account, region) => ({ ...s, accountId: account, region, collectedAt: '2026-11-12T09:44:00Z' });
-export const DEMO = [
-  { name: 'prod us-east-1', snapshot: richProd() },
-  { name: 'prod eu-west-1', snapshot: withScope(fx('07-alb-private-targets'), '111122223333', 'eu-west-1') },
-  { name: 'platform us-east-1', snapshot: withScope(fx('08-nlb-client-ip-preservation'), '444455556666', 'us-east-1') },
-  { name: 'platform ap-southeast-2', snapshot: withScope(fx('01-nacl-ephemeral-return'), '444455556666', 'ap-southeast-2') },
-  { name: 'orders us-west-2', snapshot: withScope(fx('09-lateral-movement'), '111122223333', 'us-west-2') },
-  { name: 'edge us-east-2', snapshot: withScope(edge(), '444455556666', 'us-east-2') },
-  { name: 'shared-services eu-central-1', snapshot: linked('account-a/snapshot.json') },
-  { name: 'payments eu-central-1', snapshot: linked('account-b/snapshot.json') },
-  { name: 'inspected us-east-1', snapshot: withScope(moved(fx('12-network-firewall'), '777788889999', 'us-east-1'), '777788889999', 'us-east-1') },
-  { name: 'network-hub us-west-1', snapshot: withScope(moved(fx('13-inspection-vpc'), '777788889999', 'us-west-1'), '777788889999', 'us-west-1') },
-  { name: 'datacenter-link us-west-2', snapshot: withScope(moved(fx('15-hybrid'), '333344445555', 'us-west-2'), '333344445555', 'us-west-2') },
-  { name: 'partner-api eu-west-2', snapshot: withScope(moved(fx('16-privatelink'), '222233334444', 'eu-west-2'), '222233334444', 'eu-west-2') },
-  { name: 'sandbox us-east-1', snapshot: withScope(moved(fx('17-savings'), '555566667777', 'us-east-1'), '555566667777', 'us-east-1') },
-  { name: 'prod us-east-1, a week earlier', snapshot: richProdEarlier() },
-];
 
+// Fixture 11's two accounts become shared-services and payments, so every
+// account ID in the sample has one name.
+const peered = (file) =>
+  JSON.parse(readFileSync(join(root, 'fixtures', '11-cross-account-peering', file), 'utf8').replaceAll('us-east-1', 'eu-central-1').replaceAll('111122223333', '666677778888').replaceAll('444455556666', '888899990000'));
+
+/**
+ * The Elastic IP list (describe-addresses) for a snapshot that has none:
+ * every public address the account owns, on an interface or a NAT gateway.
+ * With it the savings checks run on every sample account, as they do on a
+ * snapshot collected with the current script.
+ */
+function withAddresses(s) {
+  const list = [...(s.ec2.Addresses ?? [])];
+  const seen = new Set(list.map((a) => a.PublicIp));
+  const add = (a) => {
+    if (seen.has(a.PublicIp)) return;
+    seen.add(a.PublicIp);
+    list.push(a);
+  };
+  let n = 0;
+  const id = (p) => `${p}-0${(0x5a1e + ++n * 4099).toString(16)}${s.accountId.slice(-4)}`;
+  for (const eni of s.ec2.NetworkInterfaces ?? []) {
+    for (const p of eni.PrivateIpAddresses ?? []) {
+      const a = p.Association;
+      if (!a?.PublicIp || !/^\d{12}$/.test(a.IpOwnerId ?? '')) continue;
+      add({ AllocationId: id('eipalloc'), AssociationId: id('eipassoc'), PublicIp: a.PublicIp, NetworkInterfaceId: eni.NetworkInterfaceId, PrivateIpAddress: p.PrivateIpAddress, Domain: 'vpc', ...(eni.Attachment?.InstanceId ? { InstanceId: eni.Attachment.InstanceId } : {}) });
+    }
+  }
+  for (const nat of s.ec2.NatGateways ?? []) for (const a of nat.NatGatewayAddresses ?? []) if (a.PublicIp) add({ AllocationId: a.AllocationId ?? id('eipalloc'), AssociationId: id('eipassoc'), PublicIp: a.PublicIp, NetworkInterfaceId: a.NetworkInterfaceId, Domain: 'vpc' });
+  s.ec2.Addresses = list;
+  return s;
+}
+
+/**
+ * The sample company. One name per account:
+ *   production       111122223333  web, data and an orders service
+ *   platform         444455556666  shared load balancers and an IPv6 storefront
+ *   shared-services  666677778888  peered with payments, across accounts
+ *   payments         888899990000
+ *   network          777788889999  Network Firewall and an inspection VPC
+ *   datacenter-link  333344445555  Site-to-Site VPN and Direct Connect
+ *   partner-api      222233334444  PrivateLink endpoint services
+ *   sandbox          555566667777  resources that cost money and serve nothing
+ * Account IDs and addresses are documentation values; nothing here is real.
+ * The web console moves the collection times to just before the visit, so
+ * the sample never looks out of date.
+ */
+const SAMPLE = [
+  ['production us-east-1', richProd()],
+  ['production eu-west-1', withScope(fx('07-alb-private-targets'), '111122223333', 'eu-west-1')],
+  ['production us-west-2', withScope(fx('09-lateral-movement'), '111122223333', 'us-west-2')],
+  ['platform us-east-1', withScope(fx('08-nlb-client-ip-preservation'), '444455556666', 'us-east-1')],
+  ['platform ap-southeast-2', withScope(fx('01-nacl-ephemeral-return'), '444455556666', 'ap-southeast-2')],
+  ['platform us-east-2', withScope(edge(), '444455556666', 'us-east-2')],
+  ['shared-services eu-central-1', peered('account-a/snapshot.json')],
+  ['payments eu-central-1', peered('account-b/snapshot.json')],
+  ['network us-east-1', withScope(moved(fx('12-network-firewall'), '777788889999', 'us-east-1'), '777788889999', 'us-east-1')],
+  ['network us-west-1', withScope(moved(fx('13-inspection-vpc'), '777788889999', 'us-west-1'), '777788889999', 'us-west-1')],
+  ['datacenter-link us-west-2', withScope(moved(fx('15-hybrid'), '333344445555', 'us-west-2'), '333344445555', 'us-west-2')],
+  ['partner-api eu-west-2', withScope(moved(fx('16-privatelink'), '222233334444', 'eu-west-2'), '222233334444', 'eu-west-2')],
+  ['sandbox us-east-1', withScope(moved(fx('17-savings'), '555566667777', 'us-east-1'), '555566667777', 'us-east-1')],
+  ['production us-east-1, a week earlier', richProdEarlier()],
+];
+export const DEMO = SAMPLE.map(([name, snapshot]) => ({ name, snapshot: withAddresses(snapshot) }));

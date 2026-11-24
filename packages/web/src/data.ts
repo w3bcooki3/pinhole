@@ -1,5 +1,5 @@
 /**
- * Data and text helpers for the web console: analysing snapshots, demo data,
+ * Data and text helpers for the web console: analysing snapshots, the sample data,
  * labels, remediation text, rule impact and resource grouping. No DOM here
  * except the small file helpers.
  */
@@ -263,7 +263,23 @@ export function latestPerScope(all: Snap[]): Snap[] {
   return all.filter((s) => keep.has(s));
 }
 
-export const demoSnaps = (): Snap[] => __DEMO__.map((d) => analyse(d.snapshot, d.name));
+/**
+ * The sample company (built into the page; nothing real). Collection times are
+ * moved to just before now, keeping the gaps between them, so the sample never
+ * carries an out-of-date warning.
+ */
+export function sampleSnaps(now = Date.now()): Snap[] {
+  const at = __DEMO__.map((d) => Date.parse((d.snapshot as { collectedAt?: string }).collectedAt ?? ''));
+  const latest = Math.max(...at.filter(Number.isFinite));
+  const shift = Number.isFinite(latest) ? Math.floor((now - 40 * 60e3 - latest) / 60e3) * 60e3 : 0;
+  return __DEMO__.map((d, i) => {
+    const t = at[i]!;
+    const snapshot = Number.isFinite(t) ? { ...(d.snapshot as object), collectedAt: new Date(t + shift).toISOString().replace(/\.\d+Z$/, 'Z') } : d.snapshot;
+    return analyse(snapshot, d.name);
+  });
+}
+/** How many accounts the sample spans, for the words around it. */
+export const SAMPLE_ACCOUNTS = new Set(__DEMO__.map((d) => (d.snapshot as { accountId?: string }).accountId)).size;
 export const rowsOf = (snaps: Snap[]): Row[] =>
   snaps.flatMap((s) => s.findings.map((f, i) => ({ id: `${s.key}#${i}`, f, snap: s }))).sort(compareRows);
 

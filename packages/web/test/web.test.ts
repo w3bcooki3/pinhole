@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
-import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
+import { IDBFactory, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -16,13 +16,17 @@ beforeAll(() => {
 }, 60_000);
 
 type Api = { loadText: (t: string, n: string) => boolean; go: (r: string, patch?: Record<string, unknown>) => void };
-/** A fresh page. Pass the same storage to two pages to test what survives a refresh. */
-function page(idb?: IDBFactory) {
+/**
+ * A fresh page. Pass the same storage to two pages to test what survives a
+ * refresh: the IndexedDB factory, and what the first page left in local storage.
+ */
+function page(idb?: IDBFactory, local: Record<string, string> = {}) {
   const dom = new JSDOM(html, {
     runScripts: 'dangerously',
     url: 'https://pinhole.test/',
     beforeParse(w) {
       if (idb) Object.assign(w, { indexedDB: idb, IDBKeyRange });
+      for (const [k, v] of Object.entries(local)) w.localStorage.setItem(k, v);
     },
   });
   const w = dom.window as unknown as Window & typeof globalThis & { pinhole: Api };
@@ -32,15 +36,18 @@ const fixture = (name: string) => readFileSync(join(root, 'fixtures', name, 'sna
 const text = (doc: Document, sel: string) => doc.querySelector(sel)?.textContent ?? '';
 
 describe('web console', () => {
-  it('follows attack chains across linked accounts in the demo', () => {
-    const { doc, api } = page();
-    api.go('blast', { blastKey: 'joined/111122223333/eu-central-1/2026-11-12T09:41:00Z+444455556666/eu-central-1/2026-11-12T09:42:00Z', chain: '' });
+  it('follows attack chains across linked accounts in the sample', () => {
+    const { w, doc, api } = page();
+    // The sample's collection times move with the day, so the joined view's key is read from the page.
+    const all = (w as unknown as { pinhole: { state: { all: { name: string; key: string }[] } } }).pinhole.state.all;
+    const key = (name: string) => all.find((x) => x.name === name)!.key;
+    api.go('blast', { blastKey: `joined/${key('shared-services eu-central-1')}+${key('payments eu-central-1')}`, chain: '' });
     const head = text(doc, '.ph');
-    expect(head).toContain('Across accounts: 111122223333 / eu-central-1 + 444455556666 / eu-central-1');
+    expect(head).toContain('Across accounts: 666677778888 / eu-central-1 + 888899990000 / eu-central-1');
     expect(head).toContain('peering connection pcx-0c11');
     const rows = [...doc.querySelectorAll('#chains tbody tr')].map((r) => r.textContent ?? '');
     expect(rows).toHaveLength(2);
-    expect(rows.join('\n')).toMatch(/111122223333 \/ eu-central-1 → 444455556666 \/ eu-central-1/);
+    expect(rows.join('\n')).toMatch(/666677778888 \/ eu-central-1 → 888899990000 \/ eu-central-1/);
     // The dashboard plan includes the one change that cuts both, in the account that owns the rule.
     api.go('dashboard');
     expect(text(doc, '#plan')).toMatch(/sgr-0a-ssh-world/);
@@ -102,10 +109,12 @@ describe('web console', () => {
     expect(html).not.toMatch(/\bfetch\(|XMLHttpRequest|WebSocket|sendBeacon/);
   });
 
-  it('opens on the dashboard with the demo environment, clearly labelled', () => {
+  it('opens on the dashboard with the sample data, clearly labelled', () => {
     const { doc } = page();
     expect(text(doc, 'h1')).toBe('Dashboard');
-    expect(text(doc, '#demo')).toMatch(/Demo environment/);
+    expect(text(doc, '#demo')).toMatch(/Sample data.*made-up company of 8 accounts.*Nothing in it is real/);
+    // Collected just before the visit, so no out-of-date warning.
+    expect(text(doc, '.ph')).not.toMatch(/collect fresh snapshots/);
     expect(Number(text(doc, '#total'))).toBeGreaterThan(5);
     expect(doc.querySelector('#surface svg.graph')).not.toBeNull();
     expect(doc.querySelectorAll('#categories [data-cat]')).toHaveLength(6);
@@ -240,14 +249,18 @@ describe('web console', () => {
     expect(text(doc, '#error')).toMatch(/v\.yaml looks like YAML/);
   });
 
-  // Each page computes the demo first, so these take a few seconds.
+  // Each page computes the sample first, so these take a few seconds.
   describe('kept in this browser', { timeout: 60_000 }, () => {
     const settle = async (w: Window, until: () => boolean) => {
       const end = Date.now() + 20_000;
       while (!until() && Date.now() < end) await new Promise((r) => w.setTimeout(r, 20));
       expect(until()).toBe(true);
     };
-    type State = { demo: boolean; all: { account: string }[]; trash: { name: string }[] };
+    type State = { demo: boolean; all: { account: string }[]; stored: { name: string; deletedAt?: number }[] };
+    const trashed = (p: ReturnType<typeof page>) => state(p).stored.filter((r) => r.deletedAt !== undefined).length;
+    const local = (p: ReturnType<typeof page>) => Object.fromEntries(Object.keys(p.w.localStorage).map((k) => [k, p.w.localStorage.getItem(k)!]));
+    const button = (p: ReturnType<typeof page>, name: string) =>
+      ([...p.doc.querySelectorAll('button')] as HTMLElement[]).find((x) => x.textContent === name || x.getAttribute('aria-label') === name)!;
     const ready = (p: ReturnType<typeof page>) => (p.w as unknown as { pinhole: { ready: Promise<void> } }).pinhole.ready;
     /** Waits until the storage holds n records: what a page wrote is there before the "refresh". */
     const stored = (idb: IDBFactory, n: number) =>
@@ -272,40 +285,157 @@ describe('web console', () => {
       a.api.loadText(fixture('17-savings'), 'savings.json');
       expect(state(a).demo).toBe(false);
       await stored(idb, 1);
-      // Refresh: a new page on the same storage opens on the kept snapshot, not the demo.
-      const b = page(idb);
+      // Refresh: a new page on the same storage opens on the kept snapshot, not the sample.
+      const b = page(idb, local(a));
       await ready(b);
       expect(state(b).demo).toBe(false);
       expect(state(b).all.map((x) => x.account)).toEqual(['111122223333']);
       expect(text(b.doc, '#summary')).toMatch(/5 unused network resources/);
-      // Remove it: it goes to the trash, with Undo.
+      // Remove it: it goes to the trash, with Undo, and the sample comes back as nothing of yours is left.
       (b.doc.querySelector('.chip-snap button') as HTMLElement).click();
-      await settle(b.w, () => state(b).trash.length === 1);
+      await settle(b.w, () => trashed(b) === 1);
       expect(text(b.doc, '.toast')).toMatch(/Moved 111122223333 \/ us-east-1 to the trash.*Undo/);
       expect(text(b.doc, 'nav a[data-route="trash"]')).toMatch(/Trash1/);
-      // Refresh again: nothing loaded (the demo), one in the trash.
-      const c = page(idb);
+      expect(state(b).demo).toBe(true);
+      // Refresh again: the sample, one in the trash.
+      const c = page(idb, local(b));
       await ready(c);
-      expect(state(c).trash).toHaveLength(1);
+      expect(trashed(c)).toBe(1);
       expect(state(c).demo).toBe(true);
       c.api.go('trash');
-      expect(text(c.doc, '.trash-t')).toMatch(/savings\.json.*111122223333 \/ us-east-1.*today.*30 days/);
+      expect(text(c.doc, '.trash-t')).toMatch(/savings\.json.*111122223333 \/ us-east-1.*today.*30 days.*KB/);
       (([...c.doc.querySelectorAll('.trash-t button')] as HTMLElement[]).find((x) => x.textContent === 'Restore')!).click();
-      await settle(c.w, () => !state(c).demo && state(c).trash.length === 0);
-      const d = page(idb);
+      await settle(c.w, () => !state(c).demo && trashed(c) === 0);
+      const d = page(idb, local(c));
       await ready(d);
       expect(state(d).demo).toBe(false);
-      // Forget everything asks once more, then clears it all.
-      d.api.go('trash');
-      const forget = () => ([...d.doc.querySelectorAll('button')] as HTMLElement[]).find((x) => /Forget everything|Yes, delete/.test(x.textContent ?? ''))!;
-      forget().click();
-      expect(text(d.doc, '.confirm-q')).toMatch(/Delete every snapshot in this browser/);
-      forget().click();
-      await settle(d.w, () => state(d).demo);
-      const e = page(idb);
+      // Delete everything asks once more, then clears it all.
+      d.api.go('data');
+      button(d, 'Delete everything').click();
+      expect(text(d.doc, '.confirm-q')).toMatch(/Delete every snapshot, the trash and saved progress/);
+      button(d, 'Yes, delete everything').click();
+      await settle(d.w, () => state(d).demo && state(d).stored.length === 0);
+      const e = page(idb, local(d));
       await ready(e);
       expect(state(e).demo).toBe(true);
-      expect(state(e).trash).toHaveLength(0);
+      expect(state(e).stored).toHaveLength(0);
+    });
+
+    it('lists what is kept, with sizes, and deletes the trash for good', async () => {
+      const idb = new IDBFactory();
+      const a = page(idb);
+      await ready(a);
+      a.api.loadText(fixture('07-alb-private-targets'), 'alb.json');
+      a.api.loadText(fixture('16-privatelink'), 'pl.json');
+      await stored(idb, 2);
+      a.api.go('data');
+      expect(text(a.doc, '#your-data')).toMatch(/Your snapshots2 snapshots, about [\d.]+ KB.*alb\.json.*KB.*pl\.json.*KB/);
+      expect(text(a.doc, '#sample')).toMatch(/Shown whenever you have no snapshots of your own/);
+      button(a, 'Move pl.json to the trash').click();
+      await settle(a.w, () => trashed(a) === 1);
+      a.api.go('data');
+      expect(text(a.doc, '#storage')).toMatch(/Trash1 snapshot, about [\d.]+ KB/);
+      button(a, 'Empty trash').click();
+      button(a, 'Yes, delete').click();
+      await settle(a.w, () => state(a).stored.length === 1);
+      expect(text(a.doc, '.toast')).toMatch(/Deleted 1 snapshot for good/);
+      // A backup is one file of snapshots that Pinhole reads back.
+      let blob: Blob | undefined;
+      (a.w.URL as unknown as { createObjectURL: (b: Blob) => string }).createObjectURL = (b: Blob) => ((blob = b), 'blob:backup');
+      a.api.go('data');
+      button(a, 'Download a backup').click();
+      const backup = await blob!.text();
+      const b = page();
+      expect(b.api.loadText(backup, 'pinhole-backup.json')).toBe(true);
+      expect(state(b).all).toHaveLength(1);
+    });
+
+    it('says when storage is full, marks what was not kept, and still backs it up', async () => {
+      const idb = new IDBFactory();
+      const a = page(idb);
+      await ready(a);
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = () => {
+        throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+      };
+      try {
+        a.api.loadText(fixture('07-alb-private-targets'), 'alb.json');
+        await settle(a.w, () => /full/.test(text(a.doc, '#error')));
+      } finally {
+        IDBObjectStore.prototype.put = put;
+      }
+      expect(text(a.doc, '#error')).toMatch(/Browser storage for Pinhole is full, so 1 snapshot is loaded for this visit only and will be gone after a refresh\. It needs about [\d.]+ KB\. Download a backup/);
+      a.api.go('data');
+      expect(text(a.doc, '#your-data')).toMatch(/1 snapshot, 1 not kept.*alb\.json.*Not kept: gone after a refresh/);
+      let blob: Blob | undefined;
+      (a.w.URL as unknown as { createObjectURL: (b: Blob) => string }).createObjectURL = (b: Blob) => ((blob = b), 'blob:backup');
+      button(a, 'Download a backup').click();
+      expect(await blob!.text()).toMatch(/sgr-alb-https/);
+    });
+
+    it('removes the sample, keeps it removed across a refresh, and brings it back', async () => {
+      const a = page();
+      await ready(a);
+      a.api.go('data');
+      expect(text(a.doc, '#sample')).toMatch(/made-up company of 8 accounts in 8 Regions \(14 snapshots\).*On screen now/);
+      button(a, 'Remove sample data').click();
+      expect(state(a).demo).toBe(false);
+      expect(text(a.doc, '.toast')).toMatch(/Sample data removed.*Undo/);
+      a.api.go('dashboard');
+      expect(text(a.doc, 'main h1')).toBe('No snapshots loaded');
+      expect(a.doc.querySelector('#demo')).toBeNull();
+      for (const r of ['issues', 'graph', 'blast', 'simulator', 'ask', 'report', 'compare', 'policy']) {
+        a.api.go(r);
+        expect(text(a.doc, 'main h1')).toBe('No snapshots loaded');
+      }
+      const b = page(undefined, local(a));
+      await ready(b);
+      expect(state(b).demo).toBe(false);
+      expect(text(b.doc, 'main h1')).toBe('No snapshots loaded');
+      button(b, 'View sample data').click();
+      expect(state(b).demo).toBe(true);
+      expect(text(b.doc, '#demo')).toMatch(/Sample data/);
+      // Reset clears what was changed in the sample.
+      b.api.go('issues', { q: 'grafana' });
+      b.api.go('data');
+      button(b, 'Reset sample data').click();
+      expect((state(b) as unknown as { q: string }).q).toBe('');
+      const c = page(undefined, local(b));
+      await ready(c);
+      expect(state(c).demo).toBe(true);
+    });
+
+    it('keeps your progress across a refresh: page, filters, selection and simulator changes', async () => {
+      const idb = new IDBFactory();
+      const a = page(idb);
+      await ready(a);
+      a.api.loadText(fixture('07-alb-private-targets'), 'alb.json');
+      const st = state(a) as unknown as { all: { key: string }[] };
+      a.api.go('simulator', { simKey: st.all[0]!.key, changes: [{ kind: 'revoke-sg-rule', ruleId: 'sgr-alb-https' }] });
+      a.api.go('issues', { q: 'web' });
+      await stored(idb, 1);
+      expect(a.w.localStorage.getItem('pinhole-progress')).toMatch(/sgr-alb-https/);
+      // A later visit to the address without a page in it opens where you were.
+      const b = page(idb, local(a));
+      await ready(b);
+      const sb = state(b) as unknown as { route: string; q: string; changes: { ruleId: string }[] };
+      expect([sb.route, sb.q]).toEqual(['issues', 'web']);
+      expect(sb.changes.map((c) => c.ruleId)).toEqual(['sgr-alb-https']);
+      // Damaged or hand-edited values are ignored, each on its own.
+      const bad = JSON.parse(a.w.localStorage.getItem('pinhole-progress')!);
+      Object.assign(bad, { changes: [{ kind: 'edit-sg-rule', ruleId: 'x', fromPort: 'NaN' }], sel: 'gone/key#1', askProto: '<b>', sevOn: ['critical', 'nonsense'] });
+      const c = page(idb, { ...local(a), 'pinhole-progress': JSON.stringify(bad) });
+      await ready(c);
+      const sc = state(c) as unknown as { changes: unknown[]; sel: string; askProto: string; q: string; sevOn: Set<string> };
+      expect([sc.changes, sc.sel, sc.askProto, sc.q, [...sc.sevOn]]).toEqual([[], '', 'tcp', 'web', ['critical']]);
+      // Simulator changes saved by the previous version are picked up once.
+      const d = page(idb, { 'pinhole-sim': JSON.stringify({ key: st.all[0]!.key, changes: [{ kind: 'revoke-sg-rule', ruleId: 'sgr-alb-https' }] }) });
+      await ready(d);
+      expect((state(d) as unknown as { changes: unknown[] }).changes).toHaveLength(1);
+      expect(d.w.localStorage.getItem('pinhole-sim')).toBeNull();
+      const e = page(idb, { 'pinhole-progress': '{not json' });
+      await ready(e);
+      expect(state(e).demo).toBe(false);
     });
 
     it('stores the snapshot after reading, never the secrets in the file', async () => {
@@ -329,27 +459,6 @@ describe('web console', () => {
       });
       expect(raw).toContain('vpn.json');
       expect(raw).not.toContain('s3cr3t');
-    });
-
-    it('keeps simulator changes across a refresh, with their snapshot', async () => {
-      const idb = new IDBFactory();
-      const a = page(idb);
-      await ready(a);
-      a.api.loadText(fixture('07-alb-private-targets'), 'alb.json');
-      const st = state(a) as unknown as { all: { key: string }[] };
-      a.api.go('simulator', { simKey: st.all[0]!.key, changes: [{ kind: 'revoke-sg-rule', ruleId: 'sgr-alb-https' }] });
-      await stored(idb, 1);
-      const saved = a.w.localStorage.getItem('pinhole-sim');
-      expect(saved).toMatch(/sgr-alb-https/);
-      const b = page(idb);
-      b.w.localStorage.setItem('pinhole-sim', saved!);
-      await ready(b);
-      expect((state(b) as unknown as { changes: { ruleId: string }[] }).changes.map((c) => c.ruleId)).toEqual(['sgr-alb-https']);
-      // Damaged or hand-edited values are ignored.
-      const c = page(idb);
-      c.w.localStorage.setItem('pinhole-sim', JSON.stringify({ key: st.all[0]!.key, changes: [{ kind: 'edit-sg-rule', ruleId: 'x', fromPort: 'NaN' }] }));
-      await ready(c);
-      expect((state(c) as unknown as { changes: unknown[] }).changes).toEqual([]);
     });
 
     it('ignores a damaged record instead of breaking', async () => {
@@ -657,7 +766,7 @@ describe('web console', () => {
 describe('documentation', () => {
   it('builds, with every example produced by the real CLI', () => {
     const out = execFileSync(process.execPath, [join(root, 'scripts/build-docs.mjs')], { cwd: root, encoding: 'utf8' });
-    expect(out).toMatch(/23 sections, 17 live examples/);
+    expect(out).toMatch(/24 sections, 17 live examples/);
     const html = readFileSync(join(root, 'site/docs/index.html'), 'utf8');
     expect(html).not.toMatch(/<!--(run|trace|policy)/);
     expect(html).toContain('pinhole blast account-a/snapshot.json account-b/snapshot.json');

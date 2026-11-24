@@ -795,3 +795,21 @@ tr.click:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px;
 .confirm-q { font-size: 0.8125rem; color: var(--ink); }
 .btn.danger { background: var(--critical); border-color: var(--critical); color: #fff; }
 .break { overflow-wrap: anywhere; }
+
+/* Data and storage */
+table.t th.num, table.t td.num { text-align: right; }
+.meter { height: 0.5rem; border-radius: 999px; background: var(--line); overflow: hidden; max-width: 32rem; }
+.meter > span { display: block; height: 100%; background: var(--ink2); border-radius: inherit; }
+.meter.low > span { background: var(--high); }
+table.kv th[scope='row'] { text-align: left; font-weight: 500; white-space: nowrap; width: 1%; padding-right: 1.5rem; }
+table.kv td.last { text-align: right; }
+.start { max-width: 44rem; margin: 2rem auto 0; }
+.start h1 { margin: 0 0 0.5rem; font-size: 1.25rem; }
+.start p { margin: 0 0 1rem; color: var(--ink2); }
+@media (prefers-reduced-motion: no-preference) { .meter > span { transition: width 0.3s ease; } }
+.pad .row-actions, .start .row-actions { justify-content: flex-start; }
+.pad td .row-actions { justify-content: flex-end; }
+.page p a { text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 0.18em; }
+.start .why { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: 0.75rem; }
+.start .why summary { cursor: pointer; font-weight: 500; color: var(--ink); }
+.start .why p { margin: 0.5rem 0 0; }

@@ -57,6 +57,20 @@
   <p>Pinhole analyses configuration, not traffic. It does not scan your servers, read logs, or know what software listens on a port. It covers VPC network paths to interfaces and Application and Network Load Balancers; services that are public by design outside a VPC, such as S3 buckets or API Gateway, are out of scope. See <a href="#limitations">Limitations</a>.</p>
 </section>
 
+<section id="why" data-group="Start here" data-title="Why it exists">
+  <h2>Why it exists</h2>
+  <p class="lede">Whether the internet can reach a server in AWS is not written down anywhere. It is what the public IP, the route table, the internet gateway, the network ACLs in both directions, every security group on the interface, and any load balancer, peering, transit gateway or firewall on the way add up to. The AWS console shows each on its own page; nothing shows the sum.</p>
+  <dl>
+    <dt>Reading the configuration yourself</dt>
+    <dd>means following every path by hand, across hundreds of rules and several accounts. One missed return route or network ACL entry and the answer is wrong. Checkers that look at one rule at a time (<em>port 22 is open to 0.0.0.0/0</em>) flag servers nothing can reach and miss ones that are reachable through a path no single rule shows.</dd>
+    <dt>Logs</dt>
+    <dd>(VPC Flow Logs) record traffic that already happened. An open port nobody has tried yet leaves no trace, and a log line does not say which rule let the traffic in or what would close it.</dd>
+    <dt>AWS's own analysers</dt>
+    <dd>work it out exactly, but are billed per analysis: Reachability Analyzer checks one source and one destination at a time, over IPv4 only, and Network Access Analyzer is billed per network interface it checks.</dd>
+  </dl>
+  <p>Pinhole reads the configuration once, with read-only calls, and works out every path for every address and port, in both directions, for free, on your own machine.</p>
+</section>
+
 <section id="how-it-works" data-group="Start here" data-title="How it works">
   <h2>How it works</h2>
   <p class="lede">Three steps. Only the first one touches AWS, and it only reads.</p>
@@ -92,7 +106,7 @@
 
   <h3 id="qs-console">In the browser</h3>
   <ol class="steps">
-    <li><b>Open <a href="../">the console</a>.</b> It starts on a demo environment, clearly labelled, so you can look around first.</li>
+    <li><b>Open <a href="../">the console</a>.</b> It starts on sample data, a made-up company that is clearly labelled, so you can look around first. Remove it whenever you like and bring it back from <em>Data and storage</em>.</li>
     <li><b>Choose Connect an account.</b> It shows one command to paste into AWS CloudShell, which writes <code>pinhole-snapshot-&lt;account&gt;-&lt;region&gt;.json</code>.</li>
     <li><b>Download the file from CloudShell</b> (Actions, then Download file) and drop it on the console.</li>
   </ol>
@@ -151,7 +165,16 @@ pinhole collect --profile audit --region us-east-1,eu-west-1 --out-dir snapshots
   </ul>
   <p>Anything else gets a message saying what the file looks like and what to load instead: AWS CLI table or text output, YAML, HTML, ZIP, Terraform code or plans, CloudFormation, IAM policies. A file that is not valid JSON says the line and column of the first problem. VPN tunnel keys and anything that looks like a credential are removed from every input before anything else. The command line reads the same inputs: <code>pinhole exposure vpcs.json subnets.json sgs.json …</code>.</p>
   <h3>Saved in this browser, and the trash</h3>
-  <p>Loaded snapshots stay after a refresh: the console keeps them in this browser's storage on this device. Removing one (the × next to its account in the top bar) moves it to the <em>Trash</em> page, with Undo; it can be restored for 30 days and is then deleted. <em>Forget everything</em> on the same page deletes all of it. In a private window, or with storage turned off, the console works for that tab and says it will not keep anything.</p>
+  <p>Loaded snapshots stay after a refresh and on your next visit: the console keeps them in this browser's storage (IndexedDB) on this device. So does what you were doing: the page you were on, filters, the selected exposure or chain, simulator changes and your last reachability question, saved separately for your snapshots and for the sample. Removing a snapshot (the × next to its account in the top bar) moves it to the <em>Trash</em> page, with Undo; it can be restored for 30 days and is then deleted. <em>Delete forever</em> and <em>Empty trash</em> delete sooner. Two tabs open at once follow each other.</p>
+  <h3>Data and storage</h3>
+  <p>The <em>Data and storage</em> page lists every snapshot kept, with its size, and has:</p>
+  <ul>
+    <li><b>Sample data.</b> A made-up company of eight accounts that has something on every page: exposures over IPv4 and IPv6, attack chains within and across accounts, a Network Firewall, Site-to-Site VPN and Direct Connect, PrivateLink services, rule hygiene, savings, and an earlier snapshot to compare. Its account IDs and addresses are documentation values. <em>Remove sample data</em> takes it away (the console then opens empty until you load snapshots), <em>Bring back sample data</em> returns it, and <em>Reset sample data</em> clears what you changed in it. It is never mixed with your snapshots.</li>
+    <li><b>Browser storage.</b> How much the browser lets Pinhole use and how much is free, when the browser reports it. Below 50 MB free, the console warns. When a snapshot cannot be kept because storage is full, it says so with the sizes involved; the snapshot stays loaded for the visit and is marked <em>Not kept</em>. Browsers may clear a site's storage when the device runs low; <em>Ask the browser to keep it</em> asks it not to.</li>
+    <li><b>Download a backup.</b> One file with every snapshot, kept or not. Load it with <em>Load snapshots</em> in any browser.</li>
+    <li><b>Delete everything.</b> Every snapshot, the trash and saved progress. Your policy and the theme are kept.</li>
+  </ul>
+  <p>In a private window, or with storage turned off, the console works for that tab and says it will not keep anything.</p>
 </section>
 
 <section id="console" data-group="Use it" data-title="The console">
@@ -415,7 +438,7 @@ pinhole diff last-week.json today.json --format markdown # for a ticket or pull 
   <ul class="ticks">
     <li><b>Read-only collection.</b> Only <code>Describe</code>, <code>Get</code> and <code>Search</code> calls, enforced in code and tested against the IAM policy.</li>
     <li><b>Nothing is uploaded.</b> The console has no server. Its Content Security Policy blocks every network request, and only its own script, identified by hash, may run.</li>
-    <li><b>Kept on your device only.</b> Loaded snapshots, the trash, your policy and simulator changes are kept in this browser's storage so a refresh does not lose them. What is kept is the snapshot after reading, with VPN keys and anything that looks like a credential removed. <em>Trash</em> &gt; <em>Forget everything</em> deletes it all.</li>
+    <li><b>Kept on your device only.</b> Loaded snapshots, the trash, your policy and simulator changes are kept in this browser's storage so a refresh does not lose them. What is kept is the snapshot after reading, with VPN keys and anything that looks like a credential removed. <em>Data and storage</em> &gt; <em>Delete everything</em> deletes it all.</li>
     <li><b>Nothing is changed.</b> Fixes are printed as commands for you to review and run.</li>
     <li><b>Input is validated.</b> Snapshots, change lists and Terraform plans are checked field by field before use, and text from them is escaped everywhere it is shown. Control characters and right-to-left overrides in names are neutralised, keys such as <code>__proto__</code> are refused, and every command Pinhole prints quotes free text so a shell takes it literally.</li>
     <li><b>No secrets in the repository,</b> and real snapshots are kept out of it by <code>.gitignore</code>.</li>

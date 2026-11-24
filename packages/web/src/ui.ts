@@ -40,6 +40,7 @@ Object.assign(ICON, {
   play: 'M7 5v14l11-7z',
   undo: 'M9 14 4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3',
   copy: 'M9 9h10v10H9zM5 15V5h10',
+  database: 'M12 3c4.4 0 8 1.3 8 3s-3.6 3-8 3-8-1.3-8-3 3.6-3 8-3ZM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3',
 });
 
 export const sevVar = (sv: Severity) => `var(--${sv})`;

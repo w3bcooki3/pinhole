@@ -6,7 +6,7 @@
 [![Pages](https://github.com/w3bcooki3/pinhole/actions/workflows/pages.yml/badge.svg)](https://w3bcooki3.github.io/pinhole/)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 
-**[Open the console](https://w3bcooki3.github.io/pinhole/)** · **[Documentation](https://w3bcooki3.github.io/pinhole/docs/)** · [Quick start](#quick-start) · [How it decides](#how-it-decides) · [Limitations](#limitations) · [Report a wrong result](https://github.com/w3bcooki3/pinhole/issues/new/choose)
+**[Open the console](https://w3bcooki3.github.io/pinhole/)** · **[Documentation](https://w3bcooki3.github.io/pinhole/docs/)** · [Why it exists](#why-it-exists) · [Quick start](#quick-start) · [How it decides](#how-it-decides) · [Limitations](#limitations) · [Report a wrong result](https://github.com/w3bcooki3/pinhole/issues/new/choose)
 
 ![Pinhole dashboard: the internet exposure summary in a sentence, the verified fix plan, exposures by kind of service and per account and Region](docs/images/dashboard.png)
 
@@ -22,11 +22,21 @@ It also checks your own rules (*the database is never reachable from the interne
 
 The same snapshot answers the other directions too: what each server can **send** to the internet, what clients **on-premises** reach over VPN and Direct Connect, who can reach your services through **PrivateLink**, and which network resources you **pay for and never use** (idle Elastic IPs, NAT gateways no route uses, empty load balancers), with the monthly cost.
 
+## Why it exists
+
+Whether the internet can reach a server in AWS is not written down anywhere. It is what the public IP, the route table, the internet gateway, the network ACLs in both directions, every security group on the interface, and any load balancer, peering, transit gateway or firewall on the way add up to. The AWS console shows each of these on its own page; nothing shows the sum.
+
+- **Reading the configuration yourself** means following every path by hand, across hundreds of rules and several accounts. One missed return route or ACL entry and the answer is wrong. Checkers that look at one rule at a time (*port 22 is open to 0.0.0.0/0*) flag servers nothing can reach and miss ones that are reachable through a path no single rule shows.
+- **Logs** (VPC Flow Logs) record traffic that already happened. An open port nobody has tried yet leaves no trace, and a log line does not say which rule let the traffic in or what would close it.
+- **AWS's own analysers** work it out exactly, but are billed per analysis: Reachability Analyzer checks one source and one destination at a time, over IPv4 only, and Network Access Analyzer is billed per network interface it checks.
+
+Pinhole reads the configuration once, with read-only calls, and works out every path for every address and port, in both directions, for free, on your own machine.
+
 ## Quick start
 
 **In the browser, nothing to install:**
 
-1. Open **[the console](https://w3bcooki3.github.io/pinhole/)**. It starts on a labelled demo environment.
+1. Open **[the console](https://w3bcooki3.github.io/pinhole/)**. It starts on labelled sample data, a made-up company, which you can remove and bring back.
 2. Choose **Connect an account** and follow the steps: one command in AWS CloudShell writes a snapshot of a Region.
 3. Download the snapshot from CloudShell and drop it on the console.
 
@@ -114,7 +124,7 @@ Pinhole has no server and no backend. The console is a single static HTML page t
    4. Download each `pinhole-snapshot-<account>-<region>.json` with Actions > Download file, using the path the script prints.
    5. Drop the files on the console. It also reads plain AWS CLI JSON output (one file per `describe` command, dropped together), UTF-16 files from PowerShell and `.json.gz` files.
    6. Optionally, remove the files from CloudShell.
-3. Use the console. It opens on a demo environment, labelled as such, until you load your own snapshots. Loaded snapshots are kept in this browser (never uploaded) so a refresh does not lose them; removed ones go to the Trash for 30 days.
+3. Use the console. It opens on sample data, labelled as such, until you load your own snapshots. Loaded snapshots and your progress on each page are kept in this browser (never uploaded), so a refresh or a later visit picks up where you left off; removed snapshots go to the Trash for 30 days. **Data and storage** shows what is kept and how much room is left, warns when storage runs low, downloads a backup, and removes, resets or brings back the sample.
    - **Dashboard:** internet exposures by severity, a verified fix plan (the fewest rule changes that close every critical and high exposure and attack chain, with what each step closes and its AWS CLI command), exposures by kind of service, the top exposures and attack chains, and exposures per account and Region.
    - **Attack graph:** internet, entry point (internet gateway or load balancer), exposed resource and load balancer targets, grouped by account, Region and VPC. Pan, zoom, filter by severity and highlight a resource.
    - **Blast radius:** if a server the internet can reach is compromised, what the attacker can reach next, as a graph of hops with the selected chain traced end to end. Each chain lists the rules that cut it, ranked by how many chains each one cuts.

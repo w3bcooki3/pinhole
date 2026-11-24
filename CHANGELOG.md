@@ -16,10 +16,28 @@ All notable changes to this project are recorded here. The format follows
   saying what it looks like and what to load instead; invalid JSON says the
   line and column. VPN tunnel keys and anything that looks like a
   credential are removed from every input first.
-- Saved in this browser: loaded snapshots, the policy and simulator changes
-  survive a refresh (IndexedDB and local storage on the device; nothing is
-  uploaded). Removing a snapshot moves it to a new Trash page, with Undo;
-  it can be restored for 30 days. Forget everything deletes all of it.
+- Saved in this browser: loaded snapshots, the policy and your progress
+  (the page you were on, filters, selections, simulator changes, the last
+  reachability question) survive a refresh and a later visit, for your
+  snapshots and the sample separately (IndexedDB and local storage on the
+  device; nothing is uploaded). Removing a snapshot moves it to a new Trash
+  page, with Undo; it can be restored for 30 days, or deleted sooner. Two
+  open tabs follow each other.
+- Data and storage page: every snapshot kept, with its size; how much
+  storage the browser allows and how much is free, with a warning below
+  50 MB; a plain message with the sizes when a snapshot cannot be kept
+  because storage is full (it stays loaded and is marked Not kept); asking
+  the browser not to clear the data; a backup file of every snapshot that
+  Pinhole reads back; and Delete everything.
+- Why it exists: a short explanation in the README, the documentation and
+  the console's start page of why reading the configuration or the logs
+  yourself does not answer what the internet can reach.
+- Sample data you control: remove it (the console then opens on an empty
+  start page with Load, Connect and View sample), bring it back, or reset
+  what you changed in it. The sample is one made-up company with one name
+  per account, an Elastic IP list in every snapshot so the savings checks
+  run everywhere, and collection times moved to just before each visit, so
+  it never carries an out-of-date warning.
 - Savings: network resources that cost money and serve nothing, from the
   same snapshot, without billing access. Elastic IPs attached to nothing;
   public IPs that no internet address reaches and that send nothing out;
@@ -155,6 +173,7 @@ All notable changes to this project are recorded here. The format follows
   SSH host, and a cache that has no route back.
 
 ### Changed
+- The console has a tab icon.
 - The console works on every screen size, from small phones (320 px) to
   very wide monitors: every page has been checked at 320, 375, 768, 1024,
   1440 and 2560 px with no horizontal overflow. Phones and tablets get a

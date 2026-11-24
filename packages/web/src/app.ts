@@ -20,6 +20,7 @@ import { savingsPage, savingsTotal, usd } from './savings.js';
 import * as S from './store.js';
 import type { Stored } from './store.js';
 import { trashPage } from './trash.js';
+import { dataPage, startPage } from './manage.js';
 import { onPremOf, onPremPage } from './onprem.js';
 import { privateLinkOf, privateLinkPage } from './privatelink.js';
 import { askPage, blastPage, fixesSection, hygienePage, openPalette, planBox, simulatorPage } from './pages.js';
@@ -28,8 +29,8 @@ import type { Change } from '@pinhole/engine';
 import { assertChanges } from '@pinhole/engine';
 
 
-type Route = 'dashboard' | 'graph' | 'blast' | 'issues' | 'resources' | 'hygiene' | 'policy' | 'savings' | 'trash' | 'egress' | 'onprem' | 'privatelink' | 'coverage' | 'simulator' | 'compare' | 'ask' | 'report' | 'connect';
-const ROUTES: Route[] = ['dashboard', 'graph', 'blast', 'issues', 'resources', 'hygiene', 'policy', 'savings', 'trash', 'egress', 'onprem', 'privatelink', 'coverage', 'simulator', 'compare', 'ask', 'report', 'connect'];
+type Route = 'dashboard' | 'graph' | 'blast' | 'issues' | 'resources' | 'hygiene' | 'policy' | 'savings' | 'trash' | 'egress' | 'onprem' | 'privatelink' | 'coverage' | 'simulator' | 'compare' | 'ask' | 'report' | 'connect' | 'data';
+const ROUTES: Route[] = ['dashboard', 'graph', 'blast', 'issues', 'resources', 'hygiene', 'policy', 'savings', 'trash', 'egress', 'onprem', 'privatelink', 'coverage', 'simulator', 'compare', 'ask', 'report', 'connect', 'data'];
 const PAGES: { route: Route; label: string; icon: string; keys?: string }[] = [
   { route: 'dashboard', label: 'Dashboard', icon: 'home' },
   { route: 'graph', label: 'Attack graph', icon: 'graph' },
@@ -48,6 +49,7 @@ const PAGES: { route: Route; label: string; icon: string; keys?: string }[] = [
   { route: 'ask', label: 'Reachability query', icon: 'route', keys: 'can reach path fix repair why blocked' },
   { route: 'report', label: 'Report', icon: 'file' },
   { route: 'trash', label: 'Trash', icon: 'trash', keys: 'deleted removed restore recycle bin' },
+  { route: 'data', label: 'Data and storage', icon: 'database', keys: 'sample demo example reset remove storage space quota backup delete everything saved browser' },
   { route: 'connect', label: 'Connect an account', icon: 'plug' },
 ];
 type CatFilter = Category | 'world' | '';
@@ -87,9 +89,18 @@ const st = {
   error: '',
   /** Notes from reading the last files (comments removed, secrets removed, a file cut short by paging). */
   notes: [] as string[],
-  /** Snapshots in the trash (kept in this browser). */
-  trash: [] as Stored[],
+  /** Everything kept in this browser, the trash included. */
+  stored: [] as Stored[],
+  /** Loaded snapshots this browser has not kept (storage full or refused), so a backup can still include them. */
+  unsaved: new Map<string, Stored>(),
+  /** This site's storage use, when the browser reports it. */
+  space: undefined as S.Usage | undefined,
+  /** Whether the browser agreed not to clear the storage under pressure. */
+  persisted: undefined as boolean | undefined,
+  /** Reading what was kept, on start. */
+  loading: false,
 };
+const trashOf = () => st.stored.filter((r) => r.deletedAt !== undefined);
 let rows: Row[] = [];
 
 const pathTitle = (r: Row) => `${D.shortName(r.f)} on ${D.service(r.f)}${r.f.family === 'ipv6' ? ' over IPv6' : ''}`;
@@ -118,6 +129,76 @@ function setSnaps(all: Snap[], demo: boolean) {
   st.askFrom = '';
   st.askTo = '';
   st.askPort = '';
+  st.hygCode = '';
+  st.hygAll = false;
+  st.sevOn = new Set(D.SEVERITY_ORDER);
+  progressSaved = '';
+}
+
+// ---------------------------------------------------------------- your data, the sample, or nothing
+// Your own snapshots are kept in this browser (store.ts). The sample company is
+// built into the page. What is on screen is one of the two, or an empty start
+// when the sample was removed and nothing is loaded. The choice, and the work in
+// progress on each, survive a refresh.
+
+/** Your own snapshots, analysed: what the console shows when it is not showing the sample. */
+let own: Snap[] = [];
+const SAMPLE_KEY = 'pinhole-sample';
+const VIEW_KEY = 'pinhole-view';
+const PROGRESS_KEY = { own: 'pinhole-progress', sample: 'pinhole-progress-sample' };
+
+function lsGet(k: string): string | null {
+  try {
+    return localStorage.getItem(k);
+  } catch {
+    return null;
+  }
+}
+function lsSet(k: string, v: string | null): void {
+  try {
+    if (v === null) localStorage.removeItem(k);
+    else localStorage.setItem(k, v);
+  } catch {
+    /* storage refused or full: this visit still works */
+  }
+}
+const sampleRemoved = () => lsGet(SAMPLE_KEY) === 'removed';
+
+/** Shows your snapshots; with none, the sample, or the empty start when the sample was removed. */
+function showOwn(withProgress = true) {
+  if (!own.length && !sampleRemoved()) return showSample(withProgress);
+  setSnaps(own, false);
+  lsSet(VIEW_KEY, own.length ? 'own' : null);
+  if (withProgress) restoreProgress(false);
+}
+/** Shows the sample company. */
+function showSample(withProgress = true) {
+  lsSet(SAMPLE_KEY, null);
+  setSnaps(D.sampleSnaps(), true);
+  lsSet(VIEW_KEY, 'sample');
+  if (withProgress) restoreProgress(false);
+}
+function viewSample() {
+  showSample();
+  render();
+  toast(own.length ? 'Showing the sample data. Your snapshots are kept.' : 'Showing the sample data');
+}
+function removeSample() {
+  lsSet(SAMPLE_KEY, 'removed');
+  lsSet(PROGRESS_KEY.sample, null);
+  showOwn();
+  render();
+  toast('Sample data removed', 'toast', { label: 'Undo', run: () => viewSample() });
+}
+function resetSample() {
+  lsSet(PROGRESS_KEY.sample, null);
+  showSample(false);
+  render();
+  toast('Sample data reset: changes and selections cleared');
+}
+function backToOwn() {
+  showOwn();
+  render();
 }
 
 function addSnaps(loaded: D.Loaded) {
@@ -125,15 +206,39 @@ function addSnaps(loaded: D.Loaded) {
   st.notes = loaded.notes;
   const list = loaded.snaps;
   if (list.length) {
-    const keep = st.demo ? [] : st.all.filter((x) => !list.some((n) => n.key === x.key));
-    setSnaps([...keep, ...list], false);
+    // A snapshot loaded again replaces its copy; your other snapshots stay, even while the sample was on screen.
+    own = [...own.filter((x) => !list.some((n) => n.key === x.key)), ...list];
+    showOwn(false);
     st.route = 'dashboard';
-    // Kept in this browser so a refresh does not lose them; a snapshot loaded again replaces its copy, and leaves the trash.
-    st.trash = st.trash.filter((r) => !loaded.records.some((n) => n.id === r.id));
-    void S.put(loaded.records).then(() => S.keep());
+    // Listed as kept straight away; marked as not kept only if saving fails.
+    st.stored = [...st.stored.filter((r) => !loaded.records.some((n) => n.id === r.id)), ...loaded.records];
     toast(`Loaded ${D.plural(list.length, 'snapshot')}`);
+    void keepLoaded(loaded.records);
   }
   render();
+}
+
+/** Keeps loaded snapshots in this browser, and says so plainly when it cannot. */
+async function keepLoaded(records: Stored[]) {
+  const n = D.plural(records.length, 'snapshot');
+  const need = records.reduce((t, r) => t + S.sizeOf(r), 0);
+  const res = await S.put(records);
+  st.space = await S.estimate();
+  const free = st.space ? S.bytes(Math.max(0, st.space.quota - st.space.usage)) : '';
+  if (!res.ok) {
+    st.stored = st.stored.filter((r) => !records.includes(r));
+    for (const r of records) st.unsaved.set(r.id, r);
+  }
+  if (res.ok) {
+    for (const r of records) st.unsaved.delete(r.id);
+    void S.keep().then((v) => (st.persisted = v));
+    if (st.space && S.isLow(st.space)) st.notes = [...st.notes, `Browser storage for Pinhole is almost full: about ${free} left. Empty the trash or remove snapshots you no longer need on Data and storage, or the next ones you load will not be kept.`];
+  } else if (res.reason === 'quota') {
+    st.error = `Browser storage for Pinhole is full, so ${n} ${records.length === 1 ? 'is' : 'are'} loaded for this visit only and will be gone after a refresh. ${records.length === 1 ? 'It needs' : 'They need'} about ${S.bytes(need)}${free ? `; about ${free} is free` : ''}. Download a backup on Data and storage to keep ${records.length === 1 ? 'it' : 'them'}, or make room there (empty the trash, remove snapshots you no longer need) and load ${records.length === 1 ? 'it' : 'them'} again.`;
+  } else {
+    st.notes = [...st.notes, `This browser is not letting Pinhole keep data (a private window, or storage turned off), so ${n} will be gone when this tab is closed.`];
+  }
+  await refreshStored();
 }
 
 function loadText(text: string, name: string): boolean {
@@ -146,58 +251,189 @@ const pick = filePicker((files) => {
   void D.readFiles(files).then(addSnaps, (e) => addSnaps({ snaps: [], records: [], notes: [], errors: [String((e as Error)?.message ?? e)] }));
 });
 
-/** Moves the snapshots of one account and region to the trash, with Undo. */
-function removeScope(account: string, region: string) {
-  const gone = st.all.filter((y) => y.account === account && y.region === region);
-  setSnaps(st.all.filter((y) => !gone.includes(y)), false);
+/** Moves snapshots to the trash, with Undo. */
+function trashSnaps(gone: Snap[], label: string) {
+  if (!gone.length) return;
+  own = own.filter((y) => !gone.includes(y));
+  showOwn(false);
   const ids = gone.map((x) => x.key);
-  void S.setDeleted(ids, true).then(refreshTrash);
+  void S.setDeleted(ids, true).then(refreshStored);
   render();
-  toast(`Moved ${account} / ${region} to the trash`, 'toast', { label: 'Undo', run: () => void restore(ids) });
+  toast(`Moved ${label} to the trash`, 'toast', { label: 'Undo', run: () => void restore(ids) });
 }
-async function refreshTrash() {
-  st.trash = (await S.all()).filter((r) => r.deletedAt !== undefined);
+const removeScope = (account: string, region: string) => trashSnaps(own.filter((y) => y.account === account && y.region === region), `${account} / ${region}`);
+
+/** Reads what is kept again: the trash, sizes, and your snapshots when another tab changed them. */
+async function refreshStored() {
+  st.stored = await S.all();
   render();
 }
 async function restore(ids: string[]) {
   await S.setDeleted(ids, false);
-  const back = (await S.all()).filter((r) => ids.includes(r.id)).map(D.fromStored);
+  const records = (await S.all()).filter((r) => ids.includes(r.id));
+  const back = records.map(D.fromStored);
   const snaps = back.filter((x): x is Snap => typeof x !== 'string');
   const errors = back.filter((x): x is string => typeof x === 'string');
-  if (snaps.length) setSnaps([...(st.demo ? [] : st.all.filter((x) => !snaps.some((n) => n.key === x.key))), ...snaps], false);
+  if (snaps.length) {
+    own = [...own.filter((x) => !snaps.some((n) => n.key === x.key)), ...snaps];
+    showOwn(false);
+    toast(`Restored ${D.plural(snaps.length, 'snapshot')}`);
+  }
   st.error = errors.join(' ');
-  if (snaps.length) toast(`Restored ${D.plural(snaps.length, 'snapshot')}`);
-  await refreshTrash();
+  await refreshStored();
 }
 async function purge(ids: string[]) {
   await S.remove(ids);
-  await refreshTrash();
-  toast(`Deleted ${D.plural(ids.length, 'snapshot')}`);
+  st.space = await S.estimate();
+  await refreshStored();
+  toast(`Deleted ${D.plural(ids.length, 'snapshot')} for good`);
 }
+/** Deletes everything Pinhole keeps in this browser except the policy and the theme. */
 async function forgetAll() {
   await S.clear();
-  st.trash = [];
-  setSnaps(D.demoSnaps(), true);
-  render();
-  toast('Everything this browser kept was deleted');
+  own = [];
+  st.unsaved.clear();
+  for (const k of [...Object.values(PROGRESS_KEY), VIEW_KEY, LEGACY_SIM_KEY]) lsSet(k, null);
+  if (sampleRemoved()) showOwn(false);
+  else showSample(false);
+  st.space = await S.estimate();
+  await refreshStored();
+  toast('Deleted every snapshot and the trash from this browser');
 }
 
-/** On start: the snapshots kept from last time, or the demo when there are none. */
-async function restoreSaved() {
-  const saved = await S.all();
-  st.trash = saved.filter((r) => r.deletedAt !== undefined);
-  const live = saved.filter((r) => r.deletedAt === undefined).map(D.fromStored);
-  const snaps = live.filter((x): x is Snap => typeof x !== 'string');
+/** Your snapshots as one file that Pinhole reads back (Load snapshots), for a backup or another browser. */
+function downloadBackup() {
+  const live = [...st.stored.filter((r) => r.deletedAt === undefined), ...st.unsaved.values()];
+  if (!live.length) return;
+  D.saveFile(`pinhole-backup-${new Date().toISOString().slice(0, 10)}.json`, `[\n${live.map((r) => r.json).join(',\n')}\n]\n`, 'application/json');
+}
+
+/** On start: your snapshots from last time, the sample, or the empty start; then the progress on it. */
+async function start() {
+  const stored = await S.all();
+  st.stored = stored;
+  const live = stored.filter((r) => r.deletedAt === undefined).map(D.fromStored);
+  const kept = live.filter((x): x is Snap => typeof x !== 'string');
   const errors = live.filter((x): x is string => typeof x === 'string');
-  // Something loaded in the meantime (a quick drop, or the test API) wins over what was kept.
-  if (snaps.length && st.demo) {
-    const route = st.route;
-    setSnaps(snaps, false);
-    st.route = route;
-    loadSim();
-  }
+  // Something loaded while this was reading (a quick drop, or the test API) is added to what was kept.
+  const loadedMeanwhile = !st.demo && own.length > 0;
+  own = [...kept.filter((x) => !own.some((n) => n.key === x.key)), ...own];
+  const route = st.route;
+  if (loadedMeanwhile) showOwn(false);
+  else if (own.length && lsGet(VIEW_KEY) !== 'sample') showOwn(false);
+  else if (!sampleRemoved()) showSample(false);
+  else showOwn(false);
+  st.route = route;
+  if (!loadedMeanwhile) restoreProgress(!routeFromHash());
+  st.loading = false;
   if (errors.length) st.error = `Some kept snapshots could not be read again and were skipped: ${errors.join(' ')}`;
   render();
+  st.space = await S.estimate();
+  st.persisted = await S.persisted();
+  if (st.space && S.isLow(st.space) && own.length) st.notes = [...st.notes, `Browser storage for Pinhole is almost full: about ${S.bytes(st.space.quota - st.space.usage)} left. See Data and storage.`];
+  render();
+}
+S.onOtherTab(async () => {
+  // Another tab loaded, removed or restored snapshots: follow it.
+  const stored = await S.all();
+  st.stored = stored;
+  const ids = stored.filter((r) => r.deletedAt === undefined).map((r) => r.id);
+  const same = ids.length === own.filter((x) => !st.unsaved.has(x.key)).length && ids.every((id) => own.some((x) => x.key === id));
+  if (!same) {
+    const live = stored.filter((r) => r.deletedAt === undefined).map(D.fromStored).filter((x): x is Snap => typeof x !== 'string');
+    own = [...live, ...own.filter((x) => st.unsaved.has(x.key) && !ids.includes(x.key))];
+    // Follow unless this tab is on the sample by choice while you have snapshots.
+    if (!st.demo || lsGet(VIEW_KEY) !== 'sample' || !own.length) {
+      const route = st.route;
+      showOwn(true);
+      st.route = route;
+    }
+  }
+  st.space = await S.estimate();
+  render();
+});
+
+// ---------------------------------------------------------------- progress
+// What you were doing (filters, selections, simulator changes, the question you
+// asked, the page you were on) is saved for your data and for the sample
+// separately, so a refresh or a later visit picks up where you left off.
+
+const PROGRESS_STRINGS = ['sel', 'cat', 'scope', 'q', 'gq', 'blastKey', 'chain', 'simKey', 'simQuery', 'askKey', 'askFrom', 'askTo', 'askPort', 'hygCode', 'cmpOld', 'cmpNew', 'regions'] as const;
+const LEGACY_SIM_KEY = 'pinhole-sim';
+let progressSaved = '';
+
+/** Snapshot keys carry the collection time, which the sample moves on each visit: save sample keys by name instead. */
+function stableKeys(json: string, toStable: boolean): string {
+  if (!st.demo) return json;
+  let out = json;
+  for (const x of st.all) {
+    const token = `sample<${x.name}>`;
+    out = toStable ? out.split(x.key).join(token) : out.split(token).join(x.key);
+  }
+  return out;
+}
+
+function saveProgress() {
+  if (st.loading || !st.all.length) return;
+  const o: Record<string, unknown> = { route: st.route, sevOn: [...st.sevOn], showTargets: st.showTargets, hygAll: st.hygAll, askMode: st.askMode, askProto: st.askProto };
+  for (const k of PROGRESS_STRINGS) if (st[k]) o[k] = st[k];
+  if (st.changes.length) o.changes = st.changes;
+  const v = stableKeys(JSON.stringify(o), true);
+  if (v === progressSaved) return;
+  progressSaved = v;
+  lsSet(st.demo ? PROGRESS_KEY.sample : PROGRESS_KEY.own, v);
+}
+
+/** Puts saved progress back, keeping only what still fits the snapshots on screen. */
+function restoreProgress(withRoute: boolean) {
+  let o: Record<string, unknown> | undefined;
+  try {
+    const raw = lsGet(st.demo ? PROGRESS_KEY.sample : PROGRESS_KEY.own);
+    o = raw ? (JSON.parse(stableKeys(raw, false)) as Record<string, unknown>) : undefined;
+    if (!o || typeof o !== 'object' || Array.isArray(o)) o = undefined;
+  } catch {
+    o = undefined;
+  }
+  // Simulator changes saved by an earlier version.
+  if (!st.demo && !o?.changes) {
+    try {
+      const old = JSON.parse(lsGet(LEGACY_SIM_KEY) ?? 'null') as { key?: unknown; changes?: unknown } | null;
+      if (old && typeof old.key === 'string') o = { ...(o ?? {}), simKey: old.key, changes: old.changes };
+    } catch {
+      /* damaged */
+    }
+    lsSet(LEGACY_SIM_KEY, null);
+  }
+  if (!o) return;
+  const keys = new Set([...st.all, ...D.withJoined(st.snaps)].map((x) => x.key));
+  const str = (k: string) => (typeof o![k] === 'string' && (o![k] as string).length <= 2000 ? (o![k] as string) : '');
+  const snapKey = (k: string) => (keys.has(str(k)) ? str(k) : '');
+  const rowKey = (k: string) => (keys.has(str(k).replace(/#[^#]*$/, '')) ? str(k) : '');
+  st.sel = rowKey('sel');
+  st.chain = rowKey('chain');
+  st.blastKey = snapKey('blastKey');
+  st.askKey = snapKey('askKey');
+  st.cmpOld = snapKey('cmpOld');
+  st.cmpNew = snapKey('cmpNew');
+  for (const k of ['scope', 'q', 'gq', 'simQuery', 'askFrom', 'askTo', 'askPort', 'hygCode', 'regions'] as const) st[k] = str(k) || (k === 'regions' ? st.regions : '');
+  const cat = str('cat');
+  st.cat = (['world', ...Object.keys(D.CATEGORY_LABEL)] as string[]).includes(cat) ? (cat as CatFilter) : '';
+  if (Array.isArray(o.sevOn)) st.sevOn = new Set(D.SEVERITY_ORDER.filter((x) => (o!.sevOn as unknown[]).includes(x)));
+  if (typeof o.showTargets === 'boolean') st.showTargets = o.showTargets;
+  if (typeof o.hygAll === 'boolean') st.hygAll = o.hygAll;
+  if (o.askMode === 'pair' || o.askMode === 'who') st.askMode = o.askMode;
+  if (o.askProto === 'tcp' || o.askProto === 'udp' || o.askProto === 'icmp') st.askProto = o.askProto;
+  const simKey = snapKey('simKey');
+  if (simKey && o.changes !== undefined) {
+    try {
+      assertChanges(o.changes);
+      st.simKey = simKey;
+      st.changes = o.changes;
+    } catch {
+      /* from another version, or edited by hand: leave the simulator empty */
+    }
+  } else st.simKey = simKey;
+  if (withRoute && typeof o.route === 'string' && (ROUTES as string[]).includes(o.route)) st.route = o.route as Route;
 }
 document.addEventListener('dragenter', () => document.body.classList.add('dragging'));
 document.addEventListener('dragleave', (e) => !e.relatedTarget && document.body.classList.remove('dragging'));
@@ -902,7 +1138,7 @@ function reportPage(): HTMLElement {
       h('div', {}, h('h1', {}, 'Report'), h('p', {}, 'Everything on one page for someone who will not open the console: the summary, the fix plan with commands, every exposure and chain, and what the analysis could not see.')),
       h('div', { class: 'acts' }, btn([iconSvg('file', 14), 'Print or save as PDF'], 'primary', () => window.print()), btn([iconSvg('download', 14), 'Download HTML'], '', () => D.saveFile(`pinhole-report-${day}.html`, reportHtml(doc, title), 'text/html'))),
     ),
-    st.demo ? h('p', { class: 'no-print stale-t demo-note' }, 'This is the demo environment. Load your own snapshots for a real report.') : null,
+    st.demo ? h('p', { class: 'no-print stale-t demo-note' }, 'This report is of the sample data. Load your own snapshots for a real one.') : null,
     h('style', {}, REPORT_CSS),
     h('div', { class: 'report-wrap' }, toc, h('div', { class: 'paper' }, doc)),
   );
@@ -1098,38 +1334,50 @@ function focusKey(el: Element | null): string {
   return '';
 }
 
-/** Simulator changes, kept with the snapshot they apply to so a refresh does not lose them. */
-const SIM_KEY = 'pinhole-sim';
-let simSaved = '';
-function saveSim() {
-  if (st.demo) return;
-  const v = st.changes.length ? JSON.stringify({ key: st.simKey, changes: st.changes }) : '';
-  if (v === simSaved) return;
-  simSaved = v;
+function manage(): HTMLElement {
+  const sample = st.demo ? st.all : D.sampleSnaps();
+  let settingsBytes = 0;
   try {
-    if (v) localStorage.setItem(SIM_KEY, v);
-    else localStorage.removeItem(SIM_KEY);
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i) ?? '';
+      if (k.startsWith('pinhole-')) settingsBytes += (k.length + (localStorage.getItem(k) ?? '').length) * 2;
+    }
   } catch {
-    /* storage refused: the changes last for this tab */
+    /* not offered */
   }
-}
-function loadSim() {
-  try {
-    const v = localStorage.getItem(SIM_KEY);
-    if (!v) return;
-    const o = JSON.parse(v) as { key?: unknown; changes?: unknown };
-    if (typeof o.key !== 'string' || !st.all.some((x) => x.key === o.key)) return;
-    assertChanges(o.changes);
-    st.simKey = o.key;
-    st.changes = o.changes;
-    simSaved = v;
-  } catch {
-    /* damaged or from another version: ignore */
-  }
+  return dataPage({
+    stored: st.stored,
+    own,
+    unsaved: st.unsaved,
+    sampleOn: st.demo,
+    sampleRemoved: sampleRemoved(),
+    sampleScopes: { accounts: D.SAMPLE_ACCOUNTS, regions: new Set(sample.map((x) => x.region)).size, snapshots: sample.length },
+    space: st.space,
+    persisted: st.persisted,
+    available: S.available,
+    settingsBytes,
+    load: pick,
+    connect: () => go('connect'),
+    backup: downloadBackup,
+    trash: (keys) => trashSnaps(own.filter((x) => keys.includes(x.key)), keys.length === 1 ? own.find((x) => x.key === keys[0])?.name ?? 'the snapshot' : D.plural(keys.length, 'snapshot')),
+    toTrash: () => go('trash'),
+    emptyTrash: () => void purge(trashOf().map((r) => r.id)),
+    viewSample,
+    backToOwn,
+    resetSample,
+    removeSample,
+    askKeep: () =>
+      void S.keep().then((v) => {
+        st.persisted = v;
+        render();
+        toast(v ? 'The browser will keep this data' : 'The browser said no. It decides by how often you use the site; a backup is the safe way to keep your data.');
+      }),
+    forgetAll: () => void forgetAll(),
+  });
 }
 
 function render() {
-  saveSim();
+  saveProgress();
   const before = document.querySelector('main.view') as HTMLElement | null;
   if (before && lastKey) scrollMemo.set(lastKey, before.scrollTop);
   const key = `${st.route}|${st.sel}|${st.chain}`;
@@ -1158,7 +1406,8 @@ function renderNow() {
     on(h('a', { href: `#/${route}`, 'aria-current': st.route === route ? 'page' : undefined, 'data-route': route }, iconSvg(icon, 18), label, n ? h('span', { class: `n${hot ? ' crit' : ''}` }, String(n)) : null), 'click', (e) => { e.preventDefault(); go(route, { sel: '', ...(route === 'blast' ? { chain: '' } : {}) }); });
 
   const scope = h('div', { class: 'scope' });
-  if (st.demo) scope.append(h('span', { class: 'scope-chip' }, 'Demo environment'));
+  if (st.demo) scope.append(on(h('button', { type: 'button', class: 'scope-chip', title: 'About the sample data' }, 'Sample data'), 'click', () => go('data')));
+  else if (!st.all.length && !st.loading) scope.append(h('span', { class: 'scope-chip' }, 'No snapshots loaded'));
   else
     for (const x of st.snaps)
       scope.append(h('span', { class: 'scope-chip chip-snap', title: x.name }, h('span', { class: 'k' }, x.account), x.region, on(h('button', { type: 'button', 'aria-label': `Move ${x.account} ${x.region} to the trash`, title: 'Move to the trash' }, iconSvg('x', 12)), 'click', () => removeScope(x.account, x.region))));
@@ -1167,14 +1416,17 @@ function renderNow() {
   const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform ?? '');
 
   let view: HTMLElement;
-  switch (st.route) {
+  const needsData = !['trash', 'data', 'connect'].includes(st.route);
+  if (needsData && !st.snaps.length) view = startPage({ load: pick, connect: () => go('connect'), viewSample, loading: st.loading });
+  else switch (st.route) {
     case 'graph': view = graphPage(); break;
     case 'blast': view = blastPage(ctx); break;
     case 'hygiene': view = hygienePage(ctx); break;
     case 'policy': view = policyPage(ctx); break;
     case 'egress': view = egressPage(ctx); break;
     case 'savings': view = savingsPage(ctx); break;
-    case 'trash': view = trashPage({ trash: st.trash, savedCount: st.demo ? 0 : st.all.length, persistent: S.persistent, restore: (ids) => void restore(ids), purge: (ids) => void purge(ids), forgetAll: () => void forgetAll() }); break;
+    case 'trash': view = trashPage({ trash: trashOf(), available: S.available, restore: (ids) => void restore(ids), purge: (ids) => void purge(ids), toData: () => go('data') }); break;
+    case 'data': view = manage(); break;
     case 'onprem': view = onPremPage(ctx); break;
     case 'privatelink': view = privateLinkPage(ctx); break;
     case 'simulator': view = simulatorPage(ctx); break;
@@ -1200,7 +1452,15 @@ function renderNow() {
   const isFull = st.route === 'graph' || st.route === 'simulator';
 
   const ribbon = st.demo
-    ? h('div', { class: 'ribbon', id: 'demo', role: 'region', 'aria-label': 'Demo environment' }, h('b', {}, 'Demo environment'), h('span', { class: 'hide-sm' }, `Sample data from ${D.plural(st.all.length, 'snapshot')}. Load your own to replace it.`), h('span', { class: 'sp' }), on(h('button', { type: 'button' }, 'Load snapshots'), 'click', pick), on(h('button', { type: 'button' }, 'Connect an account'), 'click', () => go('connect')))
+    ? h(
+        'div',
+        { class: 'ribbon', id: 'demo', role: 'region', 'aria-label': 'Sample data' },
+        h('b', {}, 'Sample data'),
+        h('span', { class: 'hide-sm' }, `A made-up company of ${D.plural(D.SAMPLE_ACCOUNTS, 'account')}, so you can see how every page works. Nothing in it is real.`),
+        h('span', { class: 'sp' }),
+        own.length ? on(h('button', { type: 'button' }, 'Back to your snapshots'), 'click', backToOwn) : on(h('button', { type: 'button' }, 'Load snapshots'), 'click', pick),
+        on(h('button', { type: 'button' }, 'Remove sample data'), 'click', removeSample),
+      )
     : null;
   root.replaceChildren(
     h(
@@ -1248,7 +1508,8 @@ function renderNow() {
           link('compare', 'compare', 'Compare', st.all.length - st.snaps.length),
           link('ask', 'route', 'Reachability query'),
           link('report', 'file', 'Report'),
-          link('trash', 'trash', 'Trash', st.trash.length),
+          link('trash', 'trash', 'Trash', trashOf().length),
+          link('data', 'database', 'Data and storage'),
           link('connect', 'plug', 'Connect an account'),
           // The documentation is a separate page published next to the console (site/docs/).
           h('a', { href: 'docs/', id: 'docs-link' }, iconSvg('file', 18), 'Documentation'),
@@ -1279,10 +1540,14 @@ function shortRegion(r: string): string {
 
 // ---------------------------------------------------------------- start
 
-setSnaps(D.demoSnaps(), true);
-const ready = restoreSaved();
-st.route = routeFromHash() ?? 'dashboard';
+// Until what was kept is read, show the sample only to someone who was looking at
+// it last time (or is new), so a returning reader does not see it flash by.
+if (lsGet(VIEW_KEY) === 'own') st.loading = true;
+else if (!sampleRemoved()) setSnaps(D.sampleSnaps(), true);
+if (st.demo) restoreProgress(!routeFromHash());
+st.route = routeFromHash() ?? st.route;
 render();
+const ready = start();
 let resizeT = 0;
 window.addEventListener('resize', () => {
   clearTimeout(resizeT);

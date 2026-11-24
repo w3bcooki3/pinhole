@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Builds the web console into site/index.html: one self-contained file with
-// the engine, the UI, embedded fonts and a demo environment. Open it from
+// the engine, the UI, embedded fonts and the sample data. Open it from
 // disk or publish the site/ folder with GitHub Pages. No network at runtime.
 import { build } from 'esbuild';
 import { readFileSync, writeFileSync, mkdirSync, copyFileSync } from 'node:fs';
@@ -44,6 +44,7 @@ const html = `<!DOCTYPE html>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-${scriptHash}'; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'; connect-src 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="description" content="Pinhole shows what the internet can reach in your AWS network, and through which rules. Runs entirely in your browser.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%233E4FC7'/%3E%3Cpath d='M3 17h5l4-10h4l2 5h3' fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <title>Pinhole</title>
 <style>${css}</style>
 </head>
