@@ -297,4 +297,16 @@ describe('paths: traffic leaving through gateways or appliances', () => {
     s.ec2.NetworkInterfaces![0]!.Groups = [{ GroupId: 'sg-gone' }];
     expect(analyzeExposure(normalize(s)).warnings.map((w) => w.code)).toContain('security-group-missing');
   });
+
+  it('warns, instead of silently reporting nothing, when an allowed prefix list has no entries in the snapshot', () => {
+    const s = base();
+    s.ec2.SecurityGroupRules = [{ SecurityGroupRuleId: 'sgr-pl', GroupId: 'sg-1', IsEgress: false, IpProtocol: 'tcp', FromPort: 22, ToPort: 22, PrefixListId: 'pl-office' }];
+    const unknown = analyzeExposure(normalize(s));
+    expect(unknown.findings).toHaveLength(0);
+    expect(unknown.warnings.find((w) => w.code === 'prefix-list-entries-missing')?.resourceIds).toEqual(['eni-1', 'pl-office']);
+    s.ec2.PrefixListEntries = { 'pl-office': [{ Cidr: '0.0.0.0/0' }] };
+    const known = analyzeExposure(normalize(s));
+    expect(known.findings.length).toBeGreaterThan(0);
+    expect(known.warnings.map((w) => w.code)).not.toContain('prefix-list-entries-missing');
+  });
 });

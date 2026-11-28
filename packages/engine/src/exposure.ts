@@ -414,6 +414,7 @@ function analyseLoadBalancer(model: NetworkModel, lb: LoadBalancer, counter: { c
     warnings.push({ code: 'lb-nodes-missing', message: `No node interfaces found for ${lb.name}; its listeners were not analysed.`, resourceIds: [lb.arn] });
     return findings;
   }
+  warnUnknownPrefixLists(model, lb.securityGroupIds, lb.arn, warnings);
   const docUrl = lb.type === 'application' ? DOCS.albSecurityGroups : DOCS.nlbSecurityGroups;
   const listeners = model.listeners.filter((x) => x.loadBalancerArn === lb.arn);
   const dual = lb.ipAddressType === 'dualstack' || lb.ipAddressType === 'dualstack-without-public-ipv4';
@@ -585,6 +586,27 @@ export interface ExposureOptions {
   only?: Set<string>;
 }
 
+/**
+ * Inbound rules that allow a prefix list whose entries are not in the snapshot cannot be decided: the
+ * addresses they let in are unknown, so they are treated as not matching. Say so, instead of reporting
+ * the resource as unreachable without a word (the same as a missing security group).
+ */
+function warnUnknownPrefixLists(model: NetworkModel, groupIds: string[], resourceId: string, warnings: Warning[]): void {
+  const unknown = new Set<string>();
+  for (const gid of groupIds) {
+    for (const r of model.securityGroups.get(gid)?.ingress ?? []) {
+      if (r.prefixListId && !model.prefixLists.get(r.prefixListId)?.entriesKnown) unknown.add(r.prefixListId);
+    }
+  }
+  if (!unknown.size) return;
+  const ids = [...unknown].sort();
+  warnings.push({
+    code: 'prefix-list-entries-missing',
+    message: `${resourceId} allows inbound traffic from prefix list(s) ${ids.join(', ')} whose entries are not in the snapshot; any exposure through them is not reported. Collect again with ec2:GetManagedPrefixListEntries allowed.`,
+    resourceIds: [resourceId, ...ids],
+  });
+}
+
 export function analyzeExposure(model: NetworkModel, opts: ExposureOptions = {}): ExposureReport {
   const only = opts.only;
   const warnings: Warning[] = [...model.warnings, ...detectOutOfScope(model)];
@@ -606,6 +628,7 @@ export function analyzeExposure(model: NetworkModel, opts: ExposureOptions = {})
     if (missing.length) {
       warnings.push({ code: 'security-group-missing', message: `${eni.id} uses security groups that are not in the snapshot (${missing.join(', ')}); its exposure may be under-reported.`, resourceIds: [eni.id, ...missing] });
     }
+    warnUnknownPrefixLists(model, eni.groupIds, eni.id, warnings);
     const name = displayName(model, eni);
     for (const pub of eni.publicAddresses) {
       for (const g of analyseInterfaceCached(model, eni, pub.privateIp, counter, classes)) {
