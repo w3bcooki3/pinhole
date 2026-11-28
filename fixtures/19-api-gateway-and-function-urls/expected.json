@@ -1,0 +1,98 @@
+{
+  "description": "API Gateway APIs and Lambda function URLs: doors no security group guards. An open REST route that goes through a VPC link to an internal Network Load Balancer and on to an instance; a function URL anyone can call, for a function that runs inside the VPC with open outbound rules; an HTTP API whose only open route goes to a function; a URL whose policy allows the URL action but not lambda:InvokeFunction; a route behind only an API key; a partner API narrowed to one address range by its resource policy; and four that are not open to the internet: a private REST API, an HTTP API with its execute-api address turned off, a URL with no policy that lets the public call it, and a URL that needs IAM signatures.",
+  "docs": [
+    "https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-control-access-to-api.html",
+    "https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-resource-policies.html",
+    "https://docs.aws.amazon.com/apigateway/latest/developerguide/set-up-private-integration.html",
+    "https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-vpc-links.html",
+    "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html"
+  ],
+  "exposure": {
+    "exactResources": []
+  },
+  "endpoints": [
+    {
+      "id": "ord3rs0001",
+      "severity": "high",
+      "open": [
+        "GET /orders"
+      ],
+      "guarded": [
+        "POST /orders (IAM)"
+      ],
+      "callers": [
+        "anyone"
+      ],
+      "reaches": [
+        "vpc-link orders-nlb:8080 i-orders:8080:reachable"
+      ]
+    },
+    {
+      "id": "arn:aws:lambda:us-east-1:111122223333:function:report-export",
+      "severity": "high",
+      "open": [
+        "ANY /*"
+      ],
+      "callers": [
+        "anyone"
+      ],
+      "reaches": [
+        "function vpc-app"
+      ]
+    },
+    {
+      "id": "adm1n00001",
+      "severity": "medium",
+      "open": [
+        "GET /status"
+      ],
+      "guarded": [
+        "ANY /admin/{proxy+} (JWT)"
+      ],
+      "reaches": []
+    },
+    {
+      "id": "arn:aws:lambda:us-east-1:111122223333:function:thumbs",
+      "severity": "medium",
+      "open": [
+        "ANY /*"
+      ],
+      "caveat": true
+    },
+    {
+      "id": "b1lling001",
+      "severity": "low",
+      "open": [],
+      "keyOnly": [
+        "POST /invoice"
+      ]
+    },
+    {
+      "id": "p4rtner001",
+      "severity": "low",
+      "open": [
+        "GET /feed"
+      ],
+      "callers": [
+        "198.51.100.0/24"
+      ]
+    },
+    {
+      "id": "leg4cy0001",
+      "severity": "info"
+    },
+    {
+      "id": "arn:aws:lambda:us-east-1:111122223333:function:old-hook",
+      "severity": "info",
+      "callers": []
+    },
+    {
+      "id": "arn:aws:lambda:us-east-1:111122223333:function:ops-hook",
+      "severity": "info",
+      "open": [],
+      "guarded": [
+        "ANY /* (IAM)"
+      ]
+    }
+  ]
+}

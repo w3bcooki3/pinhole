@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -132,9 +133,18 @@ describe('IPv6 changes', () => {
   });
 });
 
+// A bash that runs commands is needed. On Windows, "bash" is often the WSL launcher with no Linux installed, which
+// starts and fails: the test is then skipped, as the CloudShell script tests are without jq. CI runs it on Linux.
+const hasBash = (() => {
+  try {
+    return execFileSync('bash', ['-c', 'printf ok'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }) === 'ok';
+  } catch {
+    return false;
+  }
+})();
+
 describe('commands built from free text cannot run anything', () => {
-  it('quotes descriptions and names so bash passes them to aws as one literal argument', async () => {
-    const { execFileSync } = await import('node:child_process');
+  it.skipIf(!hasBash)('quotes descriptions and names so bash passes them to aws as one literal argument', async () => {
     const { existsSync, mkdtempSync, readFileSync: read } = await import('node:fs');
     const { tmpdir } = await import('node:os');
     const { join: j } = await import('node:path');
@@ -142,13 +152,15 @@ describe('commands built from free text cannot run anything', () => {
     const dir = mkdtempSync(j(tmpdir(), 'pinhole-sh-'));
     const m = E.normalize(JSON.parse(read(j(__dirname, '../../../fixtures/07-alb-private-targets/snapshot.json'), 'utf8')));
     const g = [...m.securityGroups.values()][0]!;
-    const nasty = [`x'; touch ${dir}/p1; echo '`, `$(touch ${dir}/p2)`, `\`touch ${dir}/p3\``, 'a"b}c,d', `x\\$(touch ${dir}/p4)`];
+    // The probe files are named relative to the folder bash runs in: a Windows temp path (C:\Users\...) would be
+    // mangled by bash's own backslash handling and spoil the check on Windows.
+    const nasty = [`x'; touch p1; echo '`, `$(touch p2)`, '`touch p3`', 'a"b}c,d', 'x\\$(touch p4)'];
     const cmds: string[] = [];
     for (const d of nasty) {
       cmds.push(...E.cliFor(m, { kind: 'add-sg-rule', groupId: g.id, egress: false, protocol: 'tcp', fromPort: 22, toPort: 22, cidr: '10.0.0.0/8', description: d }));
       cmds.push(...E.cliFor(m, { kind: 'create-sg', groupId: 'sg-new1', vpcId: g.vpcId, name: d }));
     }
-    const out = execFileSync('bash', ['-c', `aws(){ printf 'ARG<%s>\\n' "$@"; }\n${cmds.join('\n')}`], { encoding: 'utf8' });
+    const out = execFileSync('bash', ['-c', `aws(){ printf 'ARG<%s>\\n' "$@"; }\n${cmds.join('\n')}`], { encoding: 'utf8', cwd: dir });
     for (const p of ['p1', 'p2', 'p3', 'p4']) expect(existsSync(j(dir, p)), p).toBe(false);
     // Each hostile description reached aws as data (a new group's name goes in a comment line, which bash never runs;
     // names cannot hold a newline to leave it).

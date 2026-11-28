@@ -262,6 +262,7 @@ function cmdExposure(args: string[], io: Io): number {
           summary: Object.fromEntries(SEVERITY_ORDER.map((s) => [s, report.findings.filter((f) => f.severity === s).length])),
           stats: report.stats,
           findings,
+          ...(report.endpoints ? { endpoints: report.endpoints.filter((f) => SEVERITY_ORDER.indexOf(f.severity) <= min) } : {}),
           warnings: report.warnings,
         },
         null,
@@ -273,7 +274,7 @@ function cmdExposure(args: string[], io: Io): number {
   }
   if (failOn) {
     const limit = SEVERITY_ORDER.indexOf(failOn);
-    const hits = report.findings.filter((f) => SEVERITY_ORDER.indexOf(f.severity) <= limit).length;
+    const hits = [...report.findings, ...(report.endpoints ?? [])].filter((f) => SEVERITY_ORDER.indexOf(f.severity) <= limit).length;
     if (hits > 0) {
       io.stderr(`${hits} finding(s) at or above ${failOn}.\n`);
       return 2;

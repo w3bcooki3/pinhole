@@ -13,7 +13,7 @@
 import { SNAPSHOT_SCHEMA_VERSION } from '@pinhole/engine';
 import type { Snapshot } from '@pinhole/engine';
 
-export type Service = 'ec2' | 'elbv2' | 'elb' | 'network-firewall' | 'sts';
+export type Service = 'ec2' | 'elbv2' | 'elb' | 'network-firewall' | 'apigateway' | 'apigatewayv2' | 'lambda' | 'sts';
 export type Send = (service: Service, operation: string, input: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
 export const READ_ONLY_OPERATION = /^(Describe|Get|List|Search)[A-Z]/;
@@ -41,22 +41,35 @@ class Collector {
     return this.send(service, op, input);
   }
 
-  /** Follows NextToken (EC2) or NextMarker/Marker (Elastic Load Balancing) until exhausted. */
+  /** Follows NextToken (EC2, API Gateway v2), NextMarker/Marker (Elastic Load Balancing, Lambda) or position (API Gateway) until exhausted. */
   async all(service: Service, op: string, key: string, input: Record<string, unknown> = {}): Promise<Json[] | undefined> {
     this.progress(`${service}:${op}`);
     const out: Json[] = [];
     let token: string | undefined;
+    const [ask, answer] = service === 'elbv2' || service === 'elb' || service === 'lambda' ? ['Marker', 'NextMarker'] : service === 'apigateway' ? ['position', 'position'] : ['NextToken', 'NextToken'];
     try {
       do {
-        const marker = service === 'elbv2' || service === 'elb';
-        const page = token === undefined ? input : marker ? { ...input, Marker: token } : { ...input, NextToken: token };
+        const page = token === undefined ? input : { ...input, [ask]: token };
         const res = await this.call(service, op, page);
         out.push(...((res[key] as Json[] | undefined) ?? []));
-        token = (marker ? res.NextMarker : res.NextToken) as string | undefined;
+        const next = res[answer] as string | undefined;
+        token = next && next !== token ? next : undefined;
       } while (token);
       return out;
     } catch (e) {
       this.errors.push({ api: `${service}:${op}`, message: errorMessage(e) });
+      return undefined;
+    }
+  }
+
+  /** A function's resource policy text; '' when it has none (GetPolicy answers ResourceNotFoundException), undefined when it could not be read. */
+  async policy(functionArn: string): Promise<string | undefined> {
+    try {
+      const r = await this.call('lambda', 'GetPolicy', { FunctionName: functionArn });
+      return typeof r.Policy === 'string' ? r.Policy : '';
+    } catch (e) {
+      if ((e as { name?: string }).name === 'ResourceNotFoundException') return '';
+      this.errors.push({ api: 'lambda:GetPolicy', message: errorMessage(e) });
       return undefined;
     }
   }
@@ -69,6 +82,18 @@ class Collector {
       return undefined;
     }
   }
+}
+
+/** API Gateway methods, keeping only who may call and where the call goes. */
+function methods(m: Json): Json {
+  if (!m || typeof m !== 'object') return undefined;
+  const out: Json = {};
+  for (const [verb, x] of Object.entries(m as Record<string, Json>)) {
+    const mi = x?.methodIntegration;
+    out[verb] = { httpMethod: x?.httpMethod, authorizationType: x?.authorizationType, apiKeyRequired: x?.apiKeyRequired,
+      ...(mi ? { methodIntegration: { type: mi.type, connectionType: mi.connectionType, connectionId: mi.connectionId, uri: mi.uri } } : {}) };
+  }
+  return out;
 }
 
 function errorMessage(e: unknown): string {
@@ -249,6 +274,62 @@ export async function collectSnapshot(send: Send, opts: CollectOptions): Promise
     networkFirewall.RuleGroups = groups;
   }
 
+  // API Gateway and Lambda function URLs: doors into the account that no security group guards.
+  // Only their configuration is read: routes and their authorization, integrations, resource policies.
+  const apigateway: NonNullable<Snapshot['apigateway']> = {};
+  const restApis = await c.all('apigateway', 'GetRestApis', 'items', { limit: 500 });
+  if (restApis) {
+    const out: Json[] = [];
+    for (const a of restApis) {
+      const resources = await c.all('apigateway', 'GetResources', 'items', { restApiId: a.id, embed: ['methods'], limit: 500 });
+      const stages = await c.one('apigateway', 'GetStages', { restApiId: a.id });
+      out.push({ id: a.id, name: a.name, endpointConfiguration: a.endpointConfiguration, disableExecuteApiEndpoint: a.disableExecuteApiEndpoint, policy: a.policy,
+        ...(resources ? { Resources: resources.map((r: Json) => ({ id: r.id, path: r.path, resourceMethods: methods(r.resourceMethods) })) } : {}),
+        ...(stages ? { Stages: (stages.item ?? []).map((x: Json) => ({ stageName: x.stageName, webAclArn: x.webAclArn })) } : {}) });
+    }
+    apigateway.RestApis = out;
+    const links = await c.all('apigateway', 'GetVpcLinks', 'items', { limit: 500 });
+    if (links) apigateway.VpcLinks = links.map((l: Json) => ({ id: l.id, name: l.name, targetArns: l.targetArns, status: l.status }));
+  }
+  const apigatewayv2: NonNullable<Snapshot['apigatewayv2']> = {};
+  const apis = await c.all('apigatewayv2', 'GetApis', 'Items');
+  if (apis) {
+    const out: Json[] = [];
+    for (const a of apis) {
+      const routes = await c.all('apigatewayv2', 'GetRoutes', 'Items', { ApiId: a.ApiId });
+      const ints = await c.all('apigatewayv2', 'GetIntegrations', 'Items', { ApiId: a.ApiId });
+      const stages = await c.all('apigatewayv2', 'GetStages', 'Items', { ApiId: a.ApiId });
+      out.push({ ApiId: a.ApiId, Name: a.Name, ProtocolType: a.ProtocolType, ApiEndpoint: a.ApiEndpoint, DisableExecuteApiEndpoint: a.DisableExecuteApiEndpoint,
+        ...(routes ? { Routes: routes.map((r: Json) => ({ RouteId: r.RouteId, RouteKey: r.RouteKey, AuthorizationType: r.AuthorizationType, ApiKeyRequired: r.ApiKeyRequired, Target: r.Target })) } : {}),
+        ...(ints ? { Integrations: ints.map((i: Json) => ({ IntegrationId: i.IntegrationId, IntegrationType: i.IntegrationType, ConnectionType: i.ConnectionType, ConnectionId: i.ConnectionId, IntegrationUri: i.IntegrationUri })) } : {}),
+        ...(stages ? { Stages: stages.map((x: Json) => ({ StageName: x.StageName })) } : {}) });
+    }
+    apigatewayv2.Apis = out;
+    const links = await c.all('apigatewayv2', 'GetVpcLinks', 'Items');
+    if (links) apigatewayv2.VpcLinks = links.map((l: Json) => ({ VpcLinkId: l.VpcLinkId, Name: l.Name, SubnetIds: l.SubnetIds, SecurityGroupIds: l.SecurityGroupIds, VpcLinkStatus: l.VpcLinkStatus }));
+  }
+  const lambda: NonNullable<Snapshot['lambda']> = {};
+  const fns = await c.all('lambda', 'ListFunctions', 'Functions');
+  if (fns) {
+    // Only where a function sits and who may call its URL: never its code, environment variables or configuration beyond that.
+    lambda.Functions = fns.map((f: Json) => ({ FunctionName: f.FunctionName, FunctionArn: f.FunctionArn, ...(f.VpcConfig?.SubnetIds?.length ? { VpcConfig: { VpcId: f.VpcConfig.VpcId, SubnetIds: f.VpcConfig.SubnetIds, SecurityGroupIds: f.VpcConfig.SecurityGroupIds } } : {}) }));
+    const urls: Json[] = [];
+    const policies: Record<string, string> = {};
+    let policiesKnown = true;
+    for (const f of fns) {
+      const u = await c.all('lambda', 'ListFunctionUrlConfigs', 'FunctionUrlConfigs', { FunctionName: f.FunctionName });
+      for (const x of u ?? []) {
+        urls.push({ FunctionArn: x.FunctionArn, FunctionUrl: x.FunctionUrl, AuthType: x.AuthType, ...(x.Cors?.AllowOrigins ? { Cors: { AllowOrigins: x.Cors.AllowOrigins } } : {}) });
+        const p = await c.policy(x.FunctionArn);
+        if (p === undefined) policiesKnown = false;
+        else if (p) policies[x.FunctionArn] = p;
+      }
+    }
+    lambda.FunctionUrlConfigs = urls;
+    // A URL with no entry here has no policy; when a policy could not be read, the whole map is left out so nothing is assumed.
+    if (urls.length && policiesKnown) lambda.Policies = policies;
+  }
+
   const snapshot: Snapshot = {
     schemaVersion: SNAPSHOT_SCHEMA_VERSION,
     source: 'aws-sdk',
@@ -260,6 +341,9 @@ export async function collectSnapshot(send: Send, opts: CollectOptions): Promise
     elbv2,
     ...(elb.LoadBalancerDescriptions?.length ? { elb } : {}),
     ...(networkFirewall.Firewalls ? { networkFirewall } : {}),
+    ...(apigateway.RestApis?.length ? { apigateway } : {}),
+    ...(apigatewayv2.Apis?.length ? { apigatewayv2 } : {}),
+    ...(lambda.FunctionUrlConfigs?.length ? { lambda } : {}),
     ...(c.errors.length ? { errors: c.errors } : {}),
   };
   return clean(snapshot);

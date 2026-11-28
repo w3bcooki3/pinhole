@@ -190,6 +190,60 @@ for rg in $(jq -r '[.[].FirewallPolicy | (.StatelessRuleGroupReferences // [])[]
   fi
 done
 
+# API Gateway and Lambda function URLs: doors into the account that no security
+# group guards. Only who may call and where each route goes is kept.
+echo '[]' > "${WORK}/restapis.json"
+call "${WORK}/restlist.json" apigateway get-rest-apis
+for id in $(jq -r '.items[]?.id' "${WORK}/restlist.json"); do
+  [[ "${id}" =~ ^[a-z0-9]+$ ]] || continue
+  call "${WORK}/res-${id}.json" apigateway get-resources --rest-api-id "${id}" --embed methods
+  call "${WORK}/stg-${id}.json" apigateway get-stages --rest-api-id "${id}"
+  jq -s --arg id "${id}" '.[0] + [(.[1].items[]? | select(.id == $id) | {id, name, endpointConfiguration, disableExecuteApiEndpoint, policy})
+      + (if .[2] | has("items") then {Resources: [.[2].items[] | {id, path, resourceMethods: ((.resourceMethods // {}) | map_values({httpMethod, authorizationType, apiKeyRequired} + (if .methodIntegration then {methodIntegration: (.methodIntegration | {type, connectionType, connectionId, uri})} else {} end)))}]} else {} end)
+      + (if .[3] | has("item") then {Stages: [.[3].item[] | {stageName, webAclArn}]} else {} end)]' \
+    "${WORK}/restapis.json" "${WORK}/restlist.json" "${WORK}/res-${id}.json" "${WORK}/stg-${id}.json" > "${WORK}/tmp.json" && mv "${WORK}/tmp.json" "${WORK}/restapis.json"
+done
+call "${WORK}/vpclinks1.json" apigateway get-vpc-links
+echo '[]' > "${WORK}/httpapis.json"
+call "${WORK}/apilist.json" apigatewayv2 get-apis
+for id in $(jq -r '.Items[]?.ApiId' "${WORK}/apilist.json"); do
+  [[ "${id}" =~ ^[a-z0-9]+$ ]] || continue
+  call "${WORK}/rt-${id}.json" apigatewayv2 get-routes --api-id "${id}"
+  call "${WORK}/int-${id}.json" apigatewayv2 get-integrations --api-id "${id}"
+  call "${WORK}/st2-${id}.json" apigatewayv2 get-stages --api-id "${id}"
+  jq -s --arg id "${id}" '.[0] + [(.[1].Items[]? | select(.ApiId == $id) | {ApiId, Name, ProtocolType, ApiEndpoint, DisableExecuteApiEndpoint})
+      + (if .[2] | has("Items") then {Routes: [.[2].Items[] | {RouteId, RouteKey, AuthorizationType, ApiKeyRequired, Target}]} else {} end)
+      + (if .[3] | has("Items") then {Integrations: [.[3].Items[] | {IntegrationId, IntegrationType, ConnectionType, ConnectionId, IntegrationUri}]} else {} end)
+      + (if .[4] | has("Items") then {Stages: [.[4].Items[] | {StageName}]} else {} end)]' \
+    "${WORK}/httpapis.json" "${WORK}/apilist.json" "${WORK}/rt-${id}.json" "${WORK}/int-${id}.json" "${WORK}/st2-${id}.json" > "${WORK}/tmp.json" && mv "${WORK}/tmp.json" "${WORK}/httpapis.json"
+done
+call "${WORK}/vpclinks2.json" apigatewayv2 get-vpc-links
+# list-functions also returns each function's environment variables, which often hold secrets: only the
+# name, ARN and VPC placement are kept, and the raw answer is removed straight away.
+call "${WORK}/fnraw.json" lambda list-functions
+jq '{Functions: [.Functions[]? | {FunctionName, FunctionArn} + (if ((.VpcConfig.SubnetIds // []) | length) > 0 then {VpcConfig: (.VpcConfig | {VpcId, SubnetIds, SecurityGroupIds})} else {} end)]}' "${WORK}/fnraw.json" > "${WORK}/fns.json"
+rm -f "${WORK}/fnraw.json"
+echo '[]' > "${WORK}/fnurls.json"
+echo '{}' > "${WORK}/fnpols.json"
+POLS_OK=1
+for fn in $(jq -r '.Functions[]?.FunctionName' "${WORK}/fns.json"); do
+  [[ "${fn}" =~ ^[A-Za-z0-9_-]+$ ]] || continue
+  call "${WORK}/url-${fn}.json" lambda list-function-url-configs --function-name "${fn}"
+  jq -s '.[0] + [.[1].FunctionUrlConfigs[]? | {FunctionArn, FunctionUrl, AuthType} + (if .Cors.AllowOrigins then {Cors: {AllowOrigins: .Cors.AllowOrigins}} else {} end)]' "${WORK}/fnurls.json" "${WORK}/url-${fn}.json" > "${WORK}/tmp.json" && mv "${WORK}/tmp.json" "${WORK}/fnurls.json"
+  for arn in $(jq -r '.FunctionUrlConfigs[]?.FunctionArn' "${WORK}/url-${fn}.json"); do
+    p="${WORK}/pol-$(echo "${arn}" | md5sum | cut -c1-12).json"
+    echo "  lambda:GetPolicy" >&2
+    if aws lambda get-policy --function-name "${arn}" --region "${REGION}" --output json > "${p}" 2> "${p}.err"; then
+      jq --arg id "${arn}" --slurpfile r "${p}" '. + {($id): $r[0].Policy}' "${WORK}/fnpols.json" > "${WORK}/tmp.json" && mv "${WORK}/tmp.json" "${WORK}/fnpols.json"
+    elif ! grep -q 'ResourceNotFoundException' "${p}.err"; then
+      # No policy is an answer; a refused call is not: leave every policy out rather than assume none.
+      POLS_OK=0
+      jq -cn --arg msg "$(tr '\n\r\t' '   ' < "${p}.err" | tr -d '\000-\037\177' | head -c 4000)" '{api: "lambda:GetPolicy", message: $msg}' >> "${ERRORS}"
+    fi
+  done
+done
+[[ "${POLS_OK}" == "1" ]] || echo 'null' > "${WORK}/fnpols.json"
+
 OUT="${2:-pinhole-snapshot-${ACCOUNT}-${REGION}.json}"
 
 # Assemble. Keys mirror the API response fields; see packages/engine/src/snapshot.ts.
@@ -212,6 +266,9 @@ jq -n \
   --slurpfile health "${WORK}/health.json" --slurpfile tgattrs "${WORK}/tgattrs.json" \
   --slurpfile clbs "${WORK}/clbs.json" --slurpfile clbhealth "${WORK}/clbhealth.json" \
   --slurpfile nfw "${WORK}/nfw.json" --slurpfile nfwpol "${WORK}/nfwpol.json" --slurpfile nfwrg "${WORK}/nfwrg.json" \
+  --slurpfile restapis "${WORK}/restapis.json" --slurpfile vpclinks1 "${WORK}/vpclinks1.json" \
+  --slurpfile httpapis "${WORK}/httpapis.json" --slurpfile vpclinks2 "${WORK}/vpclinks2.json" \
+  --slurpfile fns "${WORK}/fns.json" --slurpfile fnurls "${WORK}/fnurls.json" --slurpfile fnpols "${WORK}/fnpols.json" \
   --slurpfile errors <(jq -s '.' "${ERRORS}") \
   '{
     schemaVersion: 1,
@@ -258,6 +315,9 @@ jq -n \
     }
   } + (if ($clbs[0].LoadBalancerDescriptions // [] | length) > 0 then {elb: {LoadBalancerDescriptions: $clbs[0].LoadBalancerDescriptions, InstanceHealth: $clbhealth[0]}} else {} end)
     + (if ($nfw[0] | length) > 0 then {networkFirewall: {Firewalls: $nfw[0], FirewallPolicies: $nfwpol[0], RuleGroups: $nfwrg[0]}} else {} end)
+    + (if ($restapis[0] | length) > 0 then {apigateway: {RestApis: ($restapis[0] | map(del(.. | nulls))), VpcLinks: [($vpclinks1[0].items // [])[] | {id, name, targetArns, status}]}} else {} end)
+    + (if ($httpapis[0] | length) > 0 then {apigatewayv2: {Apis: ($httpapis[0] | map(del(.. | nulls))), VpcLinks: [($vpclinks2[0].Items // [])[] | {VpcLinkId, Name, SubnetIds, SecurityGroupIds, VpcLinkStatus}]}} else {} end)
+    + (if ($fnurls[0] | length) > 0 then {lambda: ({Functions: ($fns[0].Functions | map(del(.. | nulls))), FunctionUrlConfigs: $fnurls[0]} + (if $fnpols[0] == null then {} else {Policies: $fnpols[0]} end))} else {} end)
     + (if ($errors[0] | length) > 0 then {errors: $errors[0]} else {} end)' > "${OUT}"
 
 n_err="$(wc -l < "${ERRORS}" | tr -d ' ')"

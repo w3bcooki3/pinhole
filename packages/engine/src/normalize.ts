@@ -13,15 +13,21 @@ import type { RawAction, RawIpPermission, RawRoute, Snapshot } from './snapshot.
 import { assertSnapshot } from './snapshot.js';
 import type {
   Cidr,
+  EndpointAuth,
+  EndpointIntegration,
+  EndpointRoute,
   Eni,
+  ManagedEndpoint,
   NaclEntry,
   NetworkModel,
+  PolicyStatement,
   Route,
   RouteTargetType,
   SgRule,
   TargetGroup,
   Warning,
   Route6,
+  VpcLink,
 } from './types.js';
 
 /**
@@ -517,6 +523,7 @@ export function normalize(input: unknown): NetworkModel {
     });
   }
   normalizeClassicLoadBalancers(snap, model);
+  normalizeEndpoints(snap, model);
   const rulesByListener = new Map<string, string[]>();
   for (const r of elb.Rules ?? []) {
     if (!r.ListenerArn) continue;
@@ -606,4 +613,115 @@ function normalizeClassicLoadBalancers(snap: Snapshot, model: NetworkModel): voi
       model.listeners.push({ arn: `${arn}/listener/${l.LoadBalancerPort}`, loadBalancerArn: arn, port: l.LoadBalancerPort, protocol: (l.Protocol ?? 'TCP').toUpperCase(), targetGroupArns: [tgArn] });
     }
   }
+}
+
+// ---------------------------------------------------------------- API Gateway and Lambda function URLs
+
+const AUTH: Record<string, EndpointAuth> = { NONE: 'none', AWS_IAM: 'iam', COGNITO_USER_POOLS: 'cognito', JWT: 'jwt', CUSTOM: 'custom' };
+const auth = (t: string | undefined): EndpointAuth => AUTH[(t ?? 'NONE').toUpperCase()] ?? 'custom';
+const list = (v: unknown): unknown[] => (v === undefined || v === null ? [] : Array.isArray(v) ? v : [v]);
+const texts = (v: unknown): string[] => list(v).filter((x): x is string => typeof x === 'string');
+
+/** A resource policy reduced to who may call; null when it cannot be read. */
+export function readPolicy(text: string | undefined): PolicyStatement[] | null | undefined {
+  if (text === undefined || text === '') return undefined;
+  let doc: unknown;
+  for (const t of [text, text.replace(/\\"/g, '"')]) {
+    try { doc = JSON.parse(t); break; } catch { /* try the unescaped form */ }
+  }
+  if (typeof doc === 'string') { try { doc = JSON.parse(doc); } catch { doc = undefined; } }
+  if (!doc || typeof doc !== 'object') return null;
+  const out: PolicyStatement[] = [];
+  for (const raw of list((doc as { Statement?: unknown }).Statement)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const st = raw as Record<string, unknown>;
+    const p = st.Principal;
+    const anyone = p === '*' || (!!p && typeof p === 'object' && texts((p as Record<string, unknown>).AWS).includes('*'));
+    const actions = texts(st.Action).map((a) => a.toLowerCase());
+    const invoke = actions.some((a) => a === '*' || /^execute-api:(invoke|\*)$/.test(a) || /^lambda:(invokefunctionurl|invokefunction|invoke\*|\*)$/.test(a));
+    const sourceIps: string[] = [], notSourceIps: string[] = [], sourceVpces: string[] = [], otherConditions: string[] = [];
+    for (const [op, block] of Object.entries((st.Condition ?? {}) as Record<string, Record<string, unknown>>)) {
+      for (const [key, val] of Object.entries(block ?? {})) {
+        const k = key.toLowerCase();
+        if (k === 'aws:sourceip' && op === 'IpAddress') sourceIps.push(...texts(val));
+        else if (k === 'aws:sourceip' && op === 'NotIpAddress') notSourceIps.push(...texts(val));
+        else if ((k === 'aws:sourcevpce' || k === 'aws:sourcevpc') && /^String(Equals|Like)$/.test(op)) sourceVpces.push(...texts(val));
+        else if (k === 'lambda:functionurlauthtype' || k === 'lambda:invokedviafunctionurl') { /* says the statement is for calls through the URL; not a restriction on who */ }
+        else otherConditions.push(`${op} ${key}`);
+      }
+    }
+    out.push({ effect: st.Effect === 'Deny' ? 'Deny' : 'Allow', anyone, invoke, actions, sourceIps, notSourceIps, sourceVpces, otherConditions });
+  }
+  return out;
+}
+
+function portOf(uri: string | undefined): number | undefined {
+  const m = /^(https?):\/\/[^/:]+(?::(\d{1,5}))?/i.exec(uri ?? '');
+  if (!m) return undefined;
+  return m[2] ? Number(m[2]) : m[1]!.toLowerCase() === 'https' ? 443 : 80;
+}
+
+function normalizeEndpoints(snap: Snapshot, model: NetworkModel): void {
+  const v1 = snap.apigateway ?? {}, v2 = snap.apigatewayv2 ?? {}, fn = snap.lambda ?? {};
+  const region = snap.region ?? 'us-east-1';
+  const endpoints: ManagedEndpoint[] = [];
+  const links = new Map<string, VpcLink>();
+  for (const l of v1.VpcLinks ?? []) links.set(l.id, { id: l.id, name: l.name ?? l.id, version: 1, targetArns: l.targetArns ?? [], subnetIds: [], securityGroupIds: [] });
+  for (const l of v2.VpcLinks ?? []) links.set(l.VpcLinkId, { id: l.VpcLinkId, name: l.Name ?? l.VpcLinkId, version: 2, targetArns: [], subnetIds: l.SubnetIds ?? [], securityGroupIds: l.SecurityGroupIds ?? [] });
+
+  for (const a of v1.RestApis ?? []) {
+    const routes: EndpointRoute[] = [];
+    for (const r of a.Resources ?? []) {
+      for (const [verb, m] of Object.entries(r.resourceMethods ?? {})) {
+        if (verb.toUpperCase() === 'OPTIONS' && auth(m.authorizationType) === 'none' && m.methodIntegration?.type === 'MOCK') continue;   // CORS preflight
+        const mi = m.methodIntegration;
+        const integration: EndpointIntegration | undefined = !mi ? undefined
+          : mi.connectionType === 'VPC_LINK' ? { kind: 'vpc-link', ...(mi.connectionId ? { vpcLinkId: mi.connectionId } : {}), ...(mi.uri ? { target: mi.uri } : {}), ...(portOf(mi.uri) ? { port: portOf(mi.uri)! } : {}) }
+          : /:lambda:path\/.*functions\//.test(mi.uri ?? '') ? { kind: 'lambda', target: /functions\/([^/]+)\/invocations/.exec(mi.uri!)?.[1] ?? mi.uri! }
+          : /^HTTP/.test(mi.type ?? '') ? { kind: 'http', ...(mi.uri ? { target: mi.uri } : {}) } : { kind: 'other' };
+        routes.push({ key: `${(m.httpMethod ?? verb).toUpperCase()} ${r.path ?? '/'}`, auth: auth(m.authorizationType), apiKey: !!m.apiKeyRequired, ...(integration ? { integration } : {}) });
+      }
+    }
+    const stages = (a.Stages ?? []).map((x) => x.stageName ?? '').filter(Boolean);
+    const policy = readPolicy(a.policy);
+    endpoints.push({
+      kind: 'rest-api', id: a.id, name: a.name ?? a.id,
+      urls: stages.length ? stages.map((st) => `https://${a.id}.execute-api.${region}.amazonaws.com/${st}`) : [`https://${a.id}.execute-api.${region}.amazonaws.com`],
+      endpointTypes: a.endpointConfiguration?.types ?? ['EDGE'], defaultEndpointDisabled: !!a.disableExecuteApiEndpoint, routes,
+      ...(policy !== undefined ? { policy } : {}), stages,
+    });
+  }
+
+  for (const a of v2.Apis ?? []) {
+    const ints = new Map((a.Integrations ?? []).map((i) => [i.IntegrationId ?? '', i]));
+    const routes: EndpointRoute[] = (a.Routes ?? []).map((r) => {
+      const i = ints.get((r.Target ?? '').replace(/^integrations\//, ''));
+      const integration: EndpointIntegration | undefined = !i ? undefined
+        : i.ConnectionType === 'VPC_LINK' ? { kind: 'vpc-link', ...(i.ConnectionId ? { vpcLinkId: i.ConnectionId } : {}), ...(i.IntegrationUri ? { target: i.IntegrationUri } : {}) }
+        : /:lambda:|:function:/.test(i.IntegrationUri ?? '') ? { kind: 'lambda', target: i.IntegrationUri! }
+        : /^HTTP/.test(i.IntegrationType ?? '') ? { kind: 'http', ...(i.IntegrationUri ? { target: i.IntegrationUri } : {}) } : { kind: 'other' };
+      return { key: r.RouteKey ?? '$default', auth: auth(r.AuthorizationType), apiKey: !!r.ApiKeyRequired, ...(integration ? { integration } : {}) };
+    });
+    endpoints.push({
+      kind: (a.ProtocolType ?? 'HTTP').toUpperCase() === 'WEBSOCKET' ? 'websocket-api' : 'http-api', id: a.ApiId, name: a.Name ?? a.ApiId,
+      urls: [a.ApiEndpoint ?? `https://${a.ApiId}.execute-api.${region}.amazonaws.com`], endpointTypes: ['REGIONAL'], defaultEndpointDisabled: !!a.DisableExecuteApiEndpoint,
+      routes, stages: (a.Stages ?? []).map((x) => x.StageName ?? '').filter(Boolean),
+    });
+  }
+
+  const fns = new Map((fn.Functions ?? []).map((f) => [f.FunctionArn, f]));
+  for (const u of fn.FunctionUrlConfigs ?? []) {
+    const f = fns.get(u.FunctionArn) ?? fns.get(u.FunctionArn.replace(/:[^:]+$/, ''));
+    const vpc = f?.VpcConfig && (f.VpcConfig.SubnetIds ?? []).length ? f.VpcConfig : undefined;
+    const pol = fn.Policies && Object.hasOwn(fn.Policies, u.FunctionArn) ? readPolicy(fn.Policies[u.FunctionArn]) : fn.Policies ? undefined : null;
+    endpoints.push({
+      kind: 'function-url', id: u.FunctionArn, name: f?.FunctionName ?? u.FunctionArn.split(':')[6] ?? u.FunctionArn, urls: [u.FunctionUrl], endpointTypes: [], defaultEndpointDisabled: false,
+      routes: [{ key: 'ANY /*', auth: (u.AuthType ?? 'NONE').toUpperCase() === 'AWS_IAM' ? 'iam' : 'none', apiKey: false }],
+      ...(pol !== undefined ? { policy: pol } : {}), stages: [], functionArn: u.FunctionArn,
+      ...(vpc ? { functionVpc: { ...(vpc.VpcId ? { vpcId: vpc.VpcId } : {}), subnetIds: vpc.SubnetIds ?? [], securityGroupIds: vpc.SecurityGroupIds ?? [] } } : {}),
+      ...(u.Cors?.AllowOrigins?.length ? { corsOrigins: u.Cors.AllowOrigins } : {}),
+    });
+  }
+  if (endpoints.length) model.endpoints = endpoints;
+  if (links.size) model.vpcLinks = links;
 }

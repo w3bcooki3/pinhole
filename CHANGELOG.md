@@ -7,6 +7,21 @@ All notable changes to this project are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- API Gateway APIs and Lambda function URLs are analysed: doors into the account that
+  no security group guards. Every exposure report now has a section on them (text,
+  Markdown, JSON and SARIF, rule `pinhole/endpoint`), and the console a page, *APIs
+  and function URLs*. For each REST, HTTP and WebSocket API and each function URL:
+  the routes anyone may call without authorization, the ones that need only an API
+  key, who the resource policy lets in (everyone, address ranges, or only through a VPC
+  endpoint), whether the execute-api address is off, and where open routes lead:
+  through a VPC link to a load balancer and its targets, evaluated like any load
+  balancer's, or into a function that runs in a VPC. `--fail-on` counts them, and
+  `pinhole drift` names a route that lost its authorization or a policy that changed.
+  The collector and the CloudShell script read them with `lambda:ListFunctions`,
+  `ListFunctionUrlConfigs` and `GetPolicy`, and `apigateway:GET` limited to the paths
+  needed (never API keys or authorizers). Lambda environment variables, which
+  `ListFunctions` returns, and API Gateway stage variables are dropped at once and
+  never written. Fixture 19 covers ten endpoints.
 - Classic Load Balancers are analysed. The collector and the CloudShell script read
   them (`elasticloadbalancing:DescribeLoadBalancers`, already in the policy, and the
   new `DescribeInstanceHealth`), and so does plain `aws elb describe-load-balancers`

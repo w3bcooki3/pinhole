@@ -37,4 +37,9 @@ export const DOCS = {
   vpnRouting: 'https://docs.aws.amazon.com/vpn/latest/s2svpn/VPNRoutingTypes.html',
   vgwRouting: 'https://docs.aws.amazon.com/vpc/latest/userguide/WorkWithRouteTables.html',
   tgwVpn: 'https://docs.aws.amazon.com/vpc/latest/tgw/tgw-vpn-attachments.html',
+  apigwAccess: 'https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-control-access-to-api.html',
+  apigwResourcePolicy: 'https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-resource-policies.html',
+  apigwRestVpcLink: 'https://docs.aws.amazon.com/apigateway/latest/developerguide/set-up-private-integration.html',
+  apigwHttpVpcLink: 'https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-vpc-links.html',
+  lambdaUrlAuth: 'https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html',
 } as const;

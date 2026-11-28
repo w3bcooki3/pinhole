@@ -48,6 +48,16 @@ import {
   DescribeLoadBalancersCommand as DescribeClassicLoadBalancersCommand,
   DescribeInstanceHealthCommand,
 } from '@aws-sdk/client-elastic-load-balancing';
+import { APIGatewayClient, GetRestApisCommand, GetResourcesCommand, GetStagesCommand, GetVpcLinksCommand } from '@aws-sdk/client-api-gateway';
+import {
+  ApiGatewayV2Client,
+  GetApisCommand,
+  GetRoutesCommand,
+  GetIntegrationsCommand,
+  GetStagesCommand as GetStagesV2Command,
+  GetVpcLinksCommand as GetVpcLinksV2Command,
+} from '@aws-sdk/client-apigatewayv2';
+import { LambdaClient, ListFunctionsCommand, ListFunctionUrlConfigsCommand, GetPolicyCommand } from '@aws-sdk/client-lambda';
 import { STSClient, GetCallerIdentityCommand } from '@aws-sdk/client-sts';
 import { fromIni } from '@aws-sdk/credential-providers';
 import type { Send, Service } from './collect.js';
@@ -102,6 +112,24 @@ const COMMANDS: Record<Service, Record<string, CommandCtor>> = {
     DescribeFirewallPolicy: DescribeFirewallPolicyCommand,
     DescribeRuleGroup: DescribeRuleGroupCommand,
   },
+  apigateway: {
+    GetRestApis: GetRestApisCommand,
+    GetResources: GetResourcesCommand,
+    GetStages: GetStagesCommand,
+    GetVpcLinks: GetVpcLinksCommand,
+  },
+  apigatewayv2: {
+    GetApis: GetApisCommand,
+    GetRoutes: GetRoutesCommand,
+    GetIntegrations: GetIntegrationsCommand,
+    GetStages: GetStagesV2Command,
+    GetVpcLinks: GetVpcLinksV2Command,
+  },
+  lambda: {
+    ListFunctions: ListFunctionsCommand,
+    ListFunctionUrlConfigs: ListFunctionUrlConfigsCommand,
+    GetPolicy: GetPolicyCommand,
+  },
   sts: {
     GetCallerIdentity: GetCallerIdentityCommand,
   },
@@ -120,6 +148,9 @@ export function sdkSender(opts: { region: string; profile?: string }): Send {
     elbv2: new ElasticLoadBalancingV2Client(config),
     elb: new ElasticLoadBalancingClient(config),
     'network-firewall': new NetworkFirewallClient(config),
+    apigateway: new APIGatewayClient(config),
+    apigatewayv2: new ApiGatewayV2Client(config),
+    lambda: new LambdaClient(config),
     sts: new STSClient(config),
   };
   return async (service, operation, input) => {

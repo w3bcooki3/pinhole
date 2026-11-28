@@ -372,6 +372,34 @@ export interface RawTargetHealth {
   TargetHealth?: { State?: string };
 }
 
+/** API Gateway (REST APIs): GetRestApis, with GetResources (embed=methods) and GetStages for each API. */
+export interface RawRestApi {
+  id: string;
+  name?: string;
+  endpointConfiguration?: { types?: string[]; vpcEndpointIds?: string[] };
+  disableExecuteApiEndpoint?: boolean;
+  /** The resource policy: JSON text, sometimes with its quotes escaped the way the API returns it. */
+  policy?: string;
+  Resources?: {
+    id?: string;
+    path?: string;
+    resourceMethods?: Record<string, { httpMethod?: string; authorizationType?: string; apiKeyRequired?: boolean; methodIntegration?: { type?: string; connectionType?: string; connectionId?: string; uri?: string } }>;
+  }[];
+  Stages?: { stageName?: string; webAclArn?: string }[];
+}
+
+/** API Gateway v2 (HTTP and WebSocket APIs): GetApis, with GetRoutes, GetIntegrations and GetStages for each API. */
+export interface RawHttpApi {
+  ApiId: string;
+  Name?: string;
+  ProtocolType?: string;
+  ApiEndpoint?: string;
+  DisableExecuteApiEndpoint?: boolean;
+  Routes?: { RouteId?: string; RouteKey?: string; AuthorizationType?: string; ApiKeyRequired?: boolean; Target?: string }[];
+  Integrations?: { IntegrationId?: string; IntegrationType?: string; ConnectionType?: string; ConnectionId?: string; IntegrationUri?: string }[];
+  Stages?: { StageName?: string }[];
+}
+
 export interface Snapshot {
   schemaVersion: number;
   source?: 'aws-sdk' | 'aws-cli' | 'terraform-plan' | 'fixture' | string;
@@ -436,6 +464,23 @@ export interface Snapshot {
     FirewallPolicies?: Record<string, RawFirewallPolicyDescription>;
     RuleGroups?: Record<string, RawRuleGroupDescription>;
   };
+  /** API Gateway REST APIs and their VPC links (GetVpcLinks). */
+  apigateway?: {
+    RestApis?: RawRestApi[];
+    VpcLinks?: { id: string; name?: string; targetArns?: string[]; status?: string }[];
+  };
+  /** API Gateway HTTP and WebSocket APIs and their VPC links (GetVpcLinks). */
+  apigatewayv2?: {
+    Apis?: RawHttpApi[];
+    VpcLinks?: { VpcLinkId: string; Name?: string; SubnetIds?: string[]; SecurityGroupIds?: string[]; VpcLinkStatus?: string }[];
+  };
+  /** Lambda: functions (ListFunctions), their URLs (ListFunctionUrlConfigs) and, for functions with a URL, their resource policies (GetPolicy). */
+  lambda?: {
+    Functions?: { FunctionName: string; FunctionArn: string; VpcConfig?: { VpcId?: string; SubnetIds?: string[]; SecurityGroupIds?: string[] } }[];
+    FunctionUrlConfigs?: { FunctionArn: string; FunctionUrl: string; AuthType?: string; Cors?: { AllowOrigins?: string[] } }[];
+    /** GetPolicy output (the policy JSON text), keyed by function ARN. A function with a URL and no entry here has no policy. */
+    Policies?: Record<string, string>;
+  };
   /** API calls that failed during collection. */
   errors?: { api: string; message: string }[];
 }
@@ -456,7 +501,7 @@ export function assertSnapshot(value: unknown): asserts value is Snapshot {
       `Unsupported snapshot schemaVersion ${JSON.stringify(v.schemaVersion)}; this build reads version ${SNAPSHOT_SCHEMA_VERSION}.`,
     );
   }
-  for (const key of ['ec2', 'elbv2', 'elb', 'networkFirewall'] as const) {
+  for (const key of ['ec2', 'elbv2', 'elb', 'networkFirewall', 'apigateway', 'apigatewayv2', 'lambda'] as const) {
     if (v[key] !== undefined && (typeof v[key] !== 'object' || v[key] === null || Array.isArray(v[key]))) {
       throw new SnapshotError(`Snapshot field "${key}" must be an object.`);
     }
@@ -479,7 +524,7 @@ export function assertSnapshot(value: unknown): asserts value is Snapshot {
 // compatibility.
 
 type Spec =
-  | 'str' | 'text' | 'msg' | 'rules' | 'bool' | 'port' | 'portAny' | 'int' | 'ruleNo'
+  | 'str' | 'text' | 'msg' | 'rules' | 'policy' | 'bool' | 'port' | 'portAny' | 'int' | 'ruleNo'
   | { arr: Spec; max?: number }
   | { obj: Record<string, Spec>; req?: string[] }
   | { map: Spec }
@@ -512,6 +557,8 @@ const ROUTE = obj({
   VpcPeeringConnectionId: 'str', TransitGatewayId: 'str', NetworkInterfaceId: 'str', InstanceId: 'str', EgressOnlyInternetGatewayId: 'str',
   CarrierGatewayId: 'str', LocalGatewayId: 'str', CoreNetworkArn: 'str', State: 'str', Origin: 'str',
 });
+// API Gateway IDs (APIs, VPC links): ten lower-case letters and digits.
+const API_ID: Spec = { re: /^[a-z0-9]{1,32}$/, what: 'an API Gateway ID' };
 const PEER_INFO = obj({ VpcId: 'str', CidrBlock: 'str', CidrBlockSet: arr(obj({ CidrBlock: 'str' })), OwnerId: 'str', Region: 'str' });
 
 const SNAPSHOT: Spec = obj({
@@ -615,6 +662,29 @@ const SNAPSHOT: Spec = obj({
       }),
     }) },
   }),
+  apigateway: obj({
+    RestApis: arr(obj({
+      id: API_ID, name: 'text', endpointConfiguration: obj({ types: arr('str'), vpcEndpointIds: arr('str') }), disableExecuteApiEndpoint: 'bool', policy: 'policy',
+      Resources: arr(obj({ id: 'str', path: 'text', resourceMethods: { map: obj({ httpMethod: 'str', authorizationType: 'str', apiKeyRequired: 'bool',
+        methodIntegration: obj({ type: 'str', connectionType: 'str', connectionId: 'str', uri: 'text' }) }) } })),
+      Stages: arr(obj({ stageName: 'text', webAclArn: ARN })),
+    }, ['id'])),
+    VpcLinks: arr(obj({ id: API_ID, name: 'text', targetArns: arr(ARN), status: 'str' }, ['id'])),
+  }),
+  apigatewayv2: obj({
+    Apis: arr(obj({
+      ApiId: API_ID, Name: 'text', ProtocolType: 'str', ApiEndpoint: 'text', DisableExecuteApiEndpoint: 'bool',
+      Routes: arr(obj({ RouteId: 'str', RouteKey: 'text', AuthorizationType: 'str', ApiKeyRequired: 'bool', Target: 'str' })),
+      Integrations: arr(obj({ IntegrationId: 'str', IntegrationType: 'str', ConnectionType: 'str', ConnectionId: 'str', IntegrationUri: 'text' })),
+      Stages: arr(obj({ StageName: 'text' })),
+    }, ['ApiId'])),
+    VpcLinks: arr(obj({ VpcLinkId: API_ID, Name: 'text', SubnetIds: arr('str'), SecurityGroupIds: arr('str'), VpcLinkStatus: 'str' }, ['VpcLinkId'])),
+  }),
+  lambda: obj({
+    Functions: arr(obj({ FunctionName: 'text', FunctionArn: ARN, VpcConfig: obj({ VpcId: 'str', SubnetIds: arr('str'), SecurityGroupIds: arr('str') }) }, ['FunctionName', 'FunctionArn'])),
+    FunctionUrlConfigs: arr(obj({ FunctionArn: ARN, FunctionUrl: 'text', AuthType: 'str', Cors: obj({ AllowOrigins: arr('text') }) }, ['FunctionArn', 'FunctionUrl'])),
+    Policies: { map: 'policy' },
+  }),
   // Error text comes from AWS and may hold any character; it is only ever shown as text.
   errors: arr(obj({ api: 'text', message: 'msg' }), 10_000),
 });
@@ -647,6 +717,11 @@ function validate(value: unknown, spec: Spec, path: string): unknown {
       case 'rules':
         // Suricata rules: lines of text (Network Firewall allows up to 2 MB).
         if (typeof value !== 'string' || value.length > 2_000_000) fail(path, 'must be rule text of at most 2 MB');
+        if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)) fail(path, 'contains control characters');
+        return value;
+      case 'policy':
+        // A resource policy as JSON text (IAM allows 20 KB for these); read as data, never shown raw.
+        if (typeof value !== 'string' || value.length > 65_536) fail(path, 'must be policy text of at most 64 KB');
         if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)) fail(path, 'contains control characters');
         return value;
       case 'bool':

@@ -16,6 +16,8 @@
 import { analyzeExposure6, labels6, listenerPieces6 } from './exposure6.js';
 import type { ListenerPiece6 } from './exposure6.js';
 import { DOCS } from './docs.js';
+import type { EndpointFinding } from './endpoints.js';
+import { analyzeEndpoints } from './endpoints.js';
 import { INTERNET, RangeSet, formatIpv4, parseIpv4 } from './ipv4.js';
 import { hasPorts, protocolName } from './packet.js';
 import type { EphemeralProfile, PathResult, ReturnCoverage, ReturnProfileResult } from './path.js';
@@ -78,8 +80,10 @@ export interface ExposureFinding {
 
 export interface ExposureReport {
   findings: ExposureFinding[];
+  /** API Gateway APIs and Lambda function URLs (managed endpoints): present when the snapshot has any. */
+  endpoints?: EndpointFinding[];
   warnings: Warning[];
-  stats: { interfacesWithPublicIp: number; interfacesAnalysed: number; loadBalancersAnalysed: number; cellsEvaluated: number };
+  stats: { interfacesWithPublicIp: number; interfacesAnalysed: number; loadBalancersAnalysed: number; cellsEvaluated: number; endpointsAnalysed?: number };
 }
 
 /** Interfaces whose exposure is reported elsewhere or that cannot accept inbound connections. */
@@ -656,6 +660,10 @@ export function analyzeExposure(model: NetworkModel, opts: ExposureOptions = {})
 
   const merged = mergeFindings(findings);
   merged.sort((a, b) => compareSeverity(a.severity, b.severity) || a.resourceName.localeCompare(b.resourceName) || a.protocol.localeCompare(b.protocol) || a.ports.from - b.ports.from);
-  return { findings: merged, warnings, stats: { interfacesWithPublicIp: withPublic, interfacesAnalysed: analysed, loadBalancersAnalysed: lbs, cellsEvaluated: counter.cells } };
+  const stats = { interfacesWithPublicIp: withPublic, interfacesAnalysed: analysed, loadBalancersAnalysed: lbs, cellsEvaluated: counter.cells };
+  if (!model.endpoints?.length || only) return { findings: merged, warnings, stats };
+  const ep = analyzeEndpoints(model);
+  warnings.push(...ep.warnings);
+  return { findings: merged, endpoints: ep.findings, warnings, stats: { ...stats, endpointsAnalysed: model.endpoints.length } };
 }
 

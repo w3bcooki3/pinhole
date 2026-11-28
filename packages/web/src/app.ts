@@ -23,14 +23,15 @@ import { trashPage } from './trash.js';
 import { dataPage, startPage } from './manage.js';
 import { onPremOf, onPremPage } from './onprem.js';
 import { privateLinkOf, privateLinkPage } from './privatelink.js';
+import { endpointsOf, endpointsPage } from './endpoints.js';
 import { askPage, blastPage, fixesSection, hygienePage, openPalette, planBox, simulatorPage } from './pages.js';
 import type { Ctx } from './pages.js';
 import type { Change } from '@pinhole/engine';
 import { assertChanges } from '@pinhole/engine';
 
 
-type Route = 'dashboard' | 'graph' | 'blast' | 'issues' | 'resources' | 'hygiene' | 'policy' | 'savings' | 'trash' | 'egress' | 'onprem' | 'privatelink' | 'coverage' | 'simulator' | 'compare' | 'ask' | 'report' | 'connect' | 'data';
-const ROUTES: Route[] = ['dashboard', 'graph', 'blast', 'issues', 'resources', 'hygiene', 'policy', 'savings', 'trash', 'egress', 'onprem', 'privatelink', 'coverage', 'simulator', 'compare', 'ask', 'report', 'connect', 'data'];
+type Route = 'dashboard' | 'graph' | 'blast' | 'issues' | 'resources' | 'hygiene' | 'policy' | 'savings' | 'trash' | 'egress' | 'onprem' | 'privatelink' | 'apis' | 'coverage' | 'simulator' | 'compare' | 'ask' | 'report' | 'connect' | 'data';
+const ROUTES: Route[] = ['dashboard', 'graph', 'blast', 'issues', 'resources', 'hygiene', 'policy', 'savings', 'trash', 'egress', 'onprem', 'privatelink', 'apis', 'coverage', 'simulator', 'compare', 'ask', 'report', 'connect', 'data'];
 const PAGES: { route: Route; label: string; icon: string; keys?: string }[] = [
   { route: 'dashboard', label: 'Dashboard', icon: 'home' },
   { route: 'graph', label: 'Attack graph', icon: 'graph' },
@@ -39,6 +40,7 @@ const PAGES: { route: Route; label: string; icon: string; keys?: string }[] = [
   { route: 'resources', label: 'Resources', icon: 'box' },
   { route: 'egress', label: 'Outbound', icon: 'outbound', keys: 'egress exfiltration nat gateway internet out' },
   { route: 'onprem', label: 'On-premises', icon: 'onprem', keys: 'vpn direct connect hybrid datacenter office vgw' },
+  { route: 'apis', label: 'APIs and function URLs', icon: 'api', keys: 'api gateway rest http websocket lambda function url authorizer vpc link serverless' },
   { route: 'privatelink', label: 'PrivateLink', icon: 'link', keys: 'endpoint service vpce private link' },
   { route: 'hygiene', label: 'Rule hygiene', icon: 'broom', keys: 'cleanup redundant shadowed unused firewall rules' },
   { route: 'policy', label: 'Policies', icon: 'policy', keys: 'rules deny require compliance' },
@@ -1402,6 +1404,8 @@ function renderNow() {
   const egressOpen = st.snaps.reduce((n, x) => n + egressOf(x).wide, 0);
   const onpremReach = st.snaps.reduce((n, x) => n + onPremOf(x).reachable, 0);
   const plServices = st.snaps.reduce((n, x) => n + privateLinkOf(x).services.filter((s) => s.severity !== 'info').length, 0);
+  const apisOpen = st.snaps.reduce((n, x) => n + endpointsOf(x).findings.filter((f) => f.severity !== 'info').length, 0);
+  const apisHigh = st.snaps.some((x) => endpointsOf(x).findings.some((f) => f.severity === 'critical' || f.severity === 'high'));
   const link = (route: Route, icon: string, label: string, n?: number, hot = false) =>
     on(h('a', { href: `#/${route}`, 'aria-current': st.route === route ? 'page' : undefined, 'data-route': route }, iconSvg(icon, 18), label, n ? h('span', { class: `n${hot ? ' crit' : ''}` }, String(n)) : null), 'click', (e) => { e.preventDefault(); go(route, { sel: '', ...(route === 'blast' ? { chain: '' } : {}) }); });
 
@@ -1428,6 +1432,7 @@ function renderNow() {
     case 'trash': view = trashPage({ trash: trashOf(), available: S.available, restore: (ids) => void restore(ids), purge: (ids) => void purge(ids), toData: () => go('data') }); break;
     case 'data': view = manage(); break;
     case 'onprem': view = onPremPage(ctx); break;
+    case 'apis': view = endpointsPage(ctx); break;
     case 'privatelink': view = privateLinkPage(ctx); break;
     case 'simulator': view = simulatorPage(ctx); break;
     case 'ask': view = askPage(ctx); break;
@@ -1492,6 +1497,7 @@ function renderNow() {
           link('issues', 'list', 'Exposures', rows.length, crit > 0),
           link('graph', 'graph', 'Attack graph'),
           link('blast', 'blast', 'Blast radius', chains, chainsCrit > 0),
+          link('apis', 'api', 'APIs and function URLs', apisOpen, apisHigh),
           link('resources', 'box', 'Resources', D.resources(rows).length),
           h('div', { class: 'grp' }, 'Other paths'),
           link('egress', 'outbound', 'Outbound', egressOpen),

@@ -64,7 +64,7 @@ function linkIds(m: NetworkModel): { kind: JoinLink['kind']; id: string }[] {
   return out;
 }
 
-type MapKey = Exclude<keyof NetworkModel, 'accountId' | 'region' | 'listeners' | 'warnings' | 'elasticIpsKnown'>;
+type MapKey = Exclude<keyof NetworkModel, 'accountId' | 'region' | 'listeners' | 'warnings' | 'elasticIpsKnown' | 'endpoints' | 'vpcLinks'>;
 const OWNED: MapKey[] = ['vpcs', 'subnets', 'routeTables', 'nacls', 'securityGroups', 'internetGateways', 'natGateways', 'elasticIps', 'vpnGateways', 'vpnConnections', 'enis', 'instances', 'loadBalancers', 'targetGroups', 'vpcEndpoints', 'endpointServices', 'firewalls'];
 /** Shared between snapshots by design; the most complete copy wins. */
 const SHARED: MapKey[] = ['peerings', 'transitGateways', 'tgwAttachments', 'tgwRouteTables', 'prefixLists', 'firewallPolicies', 'firewallRuleGroups'];
@@ -125,6 +125,8 @@ export function joinSnapshots(inputs: JoinInput[]): JoinResult {
         for (const [id, v] of m[k] as Map<string, unknown>) into.set(id, into.has(id) ? better(into.get(id), v) : v);
       }
       model.listeners.push(...m.listeners);
+      if (m.endpoints?.length) (model.endpoints ??= []).push(...m.endpoints);
+      if (m.vpcLinks?.size) for (const [k, v] of m.vpcLinks) (model.vpcLinks ??= new Map()).set(k, v);
       if (m.elasticIpsKnown) model.elasticIpsKnown = true;
       // Warnings about the other side of a link are answered by joining.
       model.warnings.push(...m.warnings.map((w) => ({ ...w, message: `${key}: ${w.message}` })));

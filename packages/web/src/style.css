@@ -677,6 +677,9 @@ table.xt tbody tr:focus-visible { outline: 2px solid var(--accent); outline-offs
 .pl-v { font-weight: 600; }
 .pl-v.reachable, .pl-v.partial { color: var(--critical); }
 .pl-v.blocked { color: var(--low-ink); }
+.ep-reach { margin-top: 0.9rem; padding-top: 0.75rem; border-top: 1px solid var(--line); }
+.ep-reach h3 { font-size: 0.95rem; margin: 0 0 0.35rem; }
+.ep-reach p { margin: 0.35rem 0 0; }
 
 /* Repair */
 .repair { margin-top: 1rem; }

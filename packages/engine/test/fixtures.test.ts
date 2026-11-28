@@ -37,6 +37,7 @@ interface Expected {
     exactResources?: string[];
     lbTargets?: { lb: string; listenerPort: number; target: string; port: number; verdict: string }[];
   };
+  endpoints?: { id: string; severity: string; open?: string[]; guarded?: string[]; keyOnly?: string[]; callers?: string[]; reaches?: string[]; caveat?: boolean }[];
   lateral?: {
     reach?: { from: string; to: string; services: string[] }[];
     chains?: { steps: string[]; service: string; severity: string; entries?: string[] }[];
@@ -148,6 +149,25 @@ describe('fixtures', () => {
             const target = f?.targets?.find((x) => x.targetId === t.target && x.port === t.port);
             expect(target, `target ${t.target}:${t.port} missing`).toBeDefined();
             expect(target?.verdict).toBe(t.verdict);
+          }
+        });
+      }
+
+      const eps = expected.endpoints;
+      if (eps) {
+        it('managed endpoints (API Gateway, function URLs)', () => {
+          const got = analyzeExposure(normalize(snapshot)).endpoints ?? [];
+          const summary = `\n${got.map((f) => `${f.resourceId} ${f.severity} ${f.reasons.join(' ')}`).join('\n')}`;
+          expect(got.map((f) => f.resourceId).sort(), summary).toEqual(eps.map((e) => e.id).sort());
+          for (const e of eps) {
+            const f = got.find((x) => x.resourceId === e.id)!;
+            expect(f.severity, `${e.id}${summary}`).toBe(e.severity);
+            if (e.open) expect(f.open).toEqual(e.open);
+            if (e.guarded) expect(f.guarded).toEqual(e.guarded);
+            if (e.keyOnly) expect(f.keyOnly).toEqual(e.keyOnly);
+            if (e.callers) expect(f.callers).toEqual(e.callers);
+            if (e.caveat !== undefined) expect(f.caveats.length > 0).toBe(e.caveat);
+            if (e.reaches) expect(f.reaches.map((r) => (r.via === 'function' ? `function ${r.vpcId}` : `vpc-link ${r.loadBalancerName}:${r.listenerPort} ${(r.targets ?? []).map((t) => `${t.targetId}:${t.port}:${t.verdict}`).join(' ')}`))).toEqual(e.reaches);
           }
         });
       }

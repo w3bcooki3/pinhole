@@ -10,11 +10,11 @@
 import { analyzeBlastRadius } from './blast.js';
 import { analyzeExposure } from './exposure.js';
 import { hasPorts, protocolName } from './packet.js';
-import type { NetworkModel, NaclEntry, Route } from './types.js';
+import type { EndpointRoute, ManagedEndpoint, NetworkModel, NaclEntry, Route } from './types.js';
 import { diffExposure, ruleText } from './whatif.js';
 import type { ExposureDiff } from './whatif.js';
 
-export type ConfigKind = 'security group' | 'security group rule' | 'network ACL entry' | 'network ACL association' | 'route' | 'public IP' | 'interface security groups' | 'internet gateway' | 'load balancer' | 'listener';
+export type ConfigKind = 'security group' | 'security group rule' | 'network ACL entry' | 'network ACL association' | 'route' | 'public IP' | 'interface security groups' | 'internet gateway' | 'load balancer' | 'listener' | 'API route' | 'API access';
 
 export interface ConfigChange {
   kind: ConfigKind;
@@ -124,6 +124,16 @@ function configChanges(a: NetworkModel, b: NetworkModel): ConfigChange[] {
   const lbName = (arn: string) => b.loadBalancers.get(arn)?.name ?? a.loadBalancers.get(arn)?.name ?? arn;
   const listeners = (m: NetworkModel) => new Map(m.listeners.map((l) => [`${lbName(l.loadBalancerArn)} :${l.port}`, l]));
   compare(out, 'listener', listeners(a), listeners(b), (l) => `${l.protocol}:${l.port}`, (l) => lbName(l.loadBalancerArn));
+
+  // API Gateway routes and Lambda function URLs: who may call each route, and the switches and policy that decide it.
+  type R = { ep: ManagedEndpoint; r: EndpointRoute };
+  const apiRoutes = (m: NetworkModel) => new Map((m.endpoints ?? []).flatMap((ep) => ep.routes.map((r): [string, R] => [`${ep.name} ${r.key}`, { ep, r }])));
+  const apiRouteText = ({ r }: R) => `${r.auth === 'none' ? (r.apiKey ? 'API key only' : 'no authorization') : r.auth}${r.integration?.kind === 'vpc-link' ? ` → VPC link ${r.integration.vpcLinkId ?? '?'}` : ''}`;
+  compare(out, 'API route', apiRoutes(a), apiRoutes(b), apiRouteText, ({ ep }) => `${ep.kind} ${ep.id}`);
+  const access = (m: NetworkModel) => new Map((m.endpoints ?? []).map((ep) => [ep.name, ep]));
+  const accessText = (ep: ManagedEndpoint) => [ep.defaultEndpointDisabled ? 'execute-api address off' : 'execute-api address on', ep.endpointTypes.join('/'),
+    ep.policy === undefined ? 'no resource policy' : ep.policy === null ? 'policy not collected' : `policy: ${ep.policy.map((x) => `${x.effect} ${x.anyone ? 'everyone' : 'named principals'}${x.sourceIps.length ? ` from ${x.sourceIps.join(',')}` : ''}${x.notSourceIps.length ? ` unless from ${x.notSourceIps.join(',')}` : ''}${x.sourceVpces.length ? ` via ${x.sourceVpces.join(',')}` : ''}`).join('; ')}`].filter(Boolean).join(', ');
+  compare(out, 'API access', access(a), access(b), accessText, (ep) => `${ep.kind} ${ep.id}`);
 
   const order: Record<ConfigChange['change'], number> = { added: 0, changed: 1, removed: 2 };
   return out.sort((x, y) => order[x.change] - order[y.change] || x.kind.localeCompare(y.kind) || x.id.localeCompare(y.id));

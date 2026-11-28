@@ -21,11 +21,12 @@ export function respond(snap, service, op, input, pageSize = 1) {
   const ec2 = snap.ec2 ?? {};
   const elb = snap.elbv2 ?? {};
   const page = (key, list) => {
-    const start = Number(input.NextToken ?? input.Marker ?? 0);
+    const start = Number(input.NextToken ?? input.Marker ?? input.position ?? 0);
     const items = (list ?? []).slice(start, start + pageSize);
     const next = start + pageSize < (list ?? []).length ? String(start + pageSize) : undefined;
-    return { [key]: items, ...(next ? (service === 'elbv2' || service === 'elb' ? { NextMarker: next } : { NextToken: next }) : {}) };
+    return { [key]: items, ...(next ? (service === 'elbv2' || service === 'elb' || service === 'lambda' ? { NextMarker: next } : service === 'apigateway' ? { position: next } : { NextToken: next }) : {}) };
   };
+  const rest = (snap.apigateway?.RestApis ?? []), v2 = (snap.apigatewayv2?.Apis ?? []), fn = snap.lambda ?? {};
   switch (`${service}:${op}`) {
     case 'sts:GetCallerIdentity': return { Account: snap.accountId ?? '111122223333' };
     case 'ec2:DescribeVpcs': return page('Vpcs', ec2.Vpcs);
@@ -78,6 +79,24 @@ export function respond(snap, service, op, input, pageSize = 1) {
     }
     case 'network-firewall:DescribeFirewallPolicy': return { UpdateToken: 'token', ...(snap.networkFirewall?.FirewallPolicies ?? {})[input.FirewallPolicyArn] };
     case 'network-firewall:DescribeRuleGroup': return { UpdateToken: 'token', ...(snap.networkFirewall?.RuleGroups ?? {})[input.RuleGroupArn] };
+    // API Gateway. Real REST API answers carry more fields (createdDate, apiKeySource...); the collector keeps only what decides access.
+    case 'apigateway:GetRestApis': return page('items', rest.map(({ Resources, Stages, ...a }) => ({ ...a, createdDate: '2026-01-01T00:00:00Z', apiKeySource: 'HEADER' })));
+    case 'apigateway:GetResources': return page('items', (rest.find((a) => a.id === (input.restApiId ?? input.RestApiId))?.Resources ?? []).map((r) => ({ ...r, parentId: 'root' })));
+    case 'apigateway:GetStages': return { item: (rest.find((a) => a.id === (input.restApiId ?? input.RestApiId))?.Stages ?? []).map((x) => ({ ...x, deploymentId: 'd1', variables: { secretish: 'stage-variable-value' } })) };
+    case 'apigateway:GetVpcLinks': return page('items', snap.apigateway?.VpcLinks);
+    case 'apigatewayv2:GetApis': return page('Items', v2.map(({ Routes, Integrations, Stages, ...a }) => ({ ...a, CreatedDate: '2026-01-01T00:00:00Z' })));
+    case 'apigatewayv2:GetRoutes': return page('Items', v2.find((a) => a.ApiId === input.ApiId)?.Routes);
+    case 'apigatewayv2:GetIntegrations': return page('Items', v2.find((a) => a.ApiId === input.ApiId)?.Integrations);
+    case 'apigatewayv2:GetStages': return page('Items', v2.find((a) => a.ApiId === input.ApiId)?.Stages);
+    case 'apigatewayv2:GetVpcLinks': return page('Items', snap.apigatewayv2?.VpcLinks);
+    // Lambda. Real function configurations carry environment variables, which often hold secrets: the collector must drop them.
+    case 'lambda:ListFunctions': return page('Functions', (fn.Functions ?? []).map((f) => ({ ...f, Runtime: 'nodejs22.x', Environment: { Variables: { DB_PASSWORD: 'secret-env-value' } } })));
+    case 'lambda:ListFunctionUrlConfigs': return page('FunctionUrlConfigs', (fn.FunctionUrlConfigs ?? []).filter((u) => u.FunctionArn.endsWith(`:${input.FunctionName}`)).map((u) => ({ ...u, CreationTime: '2026-01-01T00:00:00Z' })));
+    case 'lambda:GetPolicy': {
+      const p = (fn.Policies ?? {})[input.FunctionName];
+      if (p === undefined) { const e = new Error('The resource you requested does not exist.'); e.name = 'ResourceNotFoundException'; throw e; }
+      return { Policy: p, RevisionId: 'r1' };
+    }
     default: throw new Error(`fake-aws: unexpected call ${service}:${op}`);
   }
 }
@@ -109,7 +128,13 @@ function main(argv) {
   const snap = JSON.parse(readFileSync(process.env.FAKE_AWS_SNAPSHOT, 'utf8'));
   const svc = service === 'elbv2' ? 'elbv2' : service;
   // The real CLI follows pagination itself; emulate by using one big page.
-  const res = respond(snap, svc, op, input, Number.MAX_SAFE_INTEGER);
+  let res;
+  try {
+    res = respond(snap, svc, op, input, Number.MAX_SAFE_INTEGER);
+  } catch (e) {
+    process.stderr.write(`An error occurred (${e.name}) when calling the ${op} operation: ${e.message}\n`);
+    process.exit(254);
+  }
   if (op === 'DescribeVpnConnections' && query) {
     // The projection the script asks for (checked against JMESPath separately): missing fields become null.
     const n = (v) => (v === undefined ? null : v);

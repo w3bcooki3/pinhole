@@ -32,7 +32,7 @@ const findingKeys = (s: unknown) =>
     .sort();
 
 describe('collectSnapshot', () => {
-  for (const name of ['04-blackhole-routes', '07-alb-private-targets', '08-nlb-client-ip-preservation', '12-network-firewall', '13-inspection-vpc', '15-hybrid', '16-privatelink', '17-savings', '18-classic-load-balancer']) {
+  for (const name of ['04-blackhole-routes', '07-alb-private-targets', '08-nlb-client-ip-preservation', '12-network-firewall', '13-inspection-vpc', '15-hybrid', '16-privatelink', '17-savings', '18-classic-load-balancer', '19-api-gateway-and-function-urls']) {
     it(`reproduces fixture ${name} through paginated API calls`, async () => {
       const original = fixture(name);
       const { send, calls } = fakeSend(original);
@@ -49,6 +49,20 @@ describe('collectSnapshot', () => {
       expect([...a.tgwRouteTables.values()].map((t) => t.routes.length)).toEqual([...b.tgwRouteTables.values()].map((t) => t.routes.length));
     });
   }
+
+  it('reads APIs and function URLs: who may call, where the routes lead; never environment variables or stage variables', async () => {
+    const original = fixture('19-api-gateway-and-function-urls');
+    const { send, calls } = fakeSend(original);
+    const snap = await collectSnapshot(send, { region: 'us-east-1' });
+    const ep = (s: unknown) => JSON.stringify(analyzeExposure(normalize(s)).endpoints);
+    expect(ep(snap)).toEqual(ep(original));
+    expect(calls.filter((c) => c === 'lambda:GetPolicy')).toHaveLength(4);   // one per function with a URL
+    expect(JSON.stringify(snap)).not.toMatch(/secret-env-value|stage-variable-value|DB_PASSWORD/);
+    // a policy that cannot be read leaves the whole map out, so a URL is never taken to have no policy
+    const denied = await collectSnapshot(fakeSend(original, ['GetPolicy']).send, { region: 'us-east-1' });
+    expect(denied.lambda?.Policies).toBeUndefined();
+    expect(denied.errors?.some((e) => e.api === 'lambda:GetPolicy')).toBe(true);
+  });
 
   it('reads PrivateLink services, who may connect and who has', async () => {
     const { send, calls } = fakeSend(fixture('16-privatelink'));
@@ -128,20 +142,30 @@ describe('collectSnapshot', () => {
 describe('IAM policy', () => {
   const policy = JSON.parse(readFileSync(join(repo, 'docs/iam-policy.json'), 'utf8'));
   const actions: string[] = policy.Statement.flatMap((s: { Action: string[] }) => s.Action);
-  const prefix = { ec2: 'ec2', elbv2: 'elasticloadbalancing', elb: 'elasticloadbalancing', 'network-firewall': 'network-firewall', sts: 'sts' } as const;
+  const prefix = { ec2: 'ec2', elbv2: 'elasticloadbalancing', elb: 'elasticloadbalancing', 'network-firewall': 'network-firewall', apigateway: 'apigateway', apigatewayv2: 'apigateway', lambda: 'lambda', sts: 'sts' } as const;
+  // API Gateway has one IAM action per HTTP verb: every read is apigateway:GET, limited by resource to the paths the collector reads.
+  const actionOf = (o: { service: keyof typeof prefix; operation: string }) => (o.service === 'apigateway' || o.service === 'apigatewayv2' ? 'apigateway:GET' : `${prefix[o.service]}:${o.operation}`);
 
   it('grants every operation the collector can call (sts:GetCallerIdentity needs no permission)', () => {
     for (const { service, operation } of COLLECTOR_OPERATIONS) {
       if (service === 'sts') continue;
-      expect(actions, `${service}:${operation}`).toContain(`${prefix[service]}:${operation}`);
+      expect(actions, `${service}:${operation}`).toContain(actionOf({ service, operation }));
     }
   });
 
   it('grants nothing else, and nothing that is not read-only', () => {
     // Classic and v2 load balancers share IAM action names (elasticloadbalancing:DescribeLoadBalancers).
-    const expected = [...new Set(COLLECTOR_OPERATIONS.filter((o) => o.service !== 'sts').map((o) => `${prefix[o.service]}:${o.operation}`))];
+    const expected = [...new Set(COLLECTOR_OPERATIONS.filter((o) => o.service !== 'sts').map(actionOf))];
     expect([...actions].sort()).toEqual([...expected].sort());
-    for (const a of actions) expect(a.split(':')[1]).toMatch(READ_ONLY_OPERATION);
+    for (const a of actions) expect(a === 'apigateway:GET' || READ_ONLY_OPERATION.test(a.split(':')[1]!), a).toBe(true);
+  });
+
+  it('reads API Gateway only on the paths it needs: never API keys, authorizers or exports', () => {
+    const st = policy.Statement.find((s: { Action: string[] }) => s.Action.includes('apigateway:GET'));
+    expect(st.Action).toEqual(['apigateway:GET']);
+    expect(st.Resource).not.toContain('*');
+    for (const r of st.Resource as string[]) expect(r).toMatch(/^arn:aws:apigateway:\*::\/(restapis|apis|vpclinks)(\/\*\/(resources|stages|routes|integrations))?$/);
+    expect((st.Resource as string[]).some((r) => /apikeys|authorizers|exports|domainnames/.test(r))).toBe(false);
   });
 });
 
@@ -170,7 +194,7 @@ describe('scripts/cloudshell-collect.sh', () => {
     return { snap: JSON.parse(readFileSync(out, 'utf8')) as Snapshot, calls: readFileSync(log, 'utf8').trim().split('\n') };
   }
 
-  for (const name of ['04-blackhole-routes', '07-alb-private-targets', '08-nlb-client-ip-preservation', '12-network-firewall', '13-inspection-vpc', '16-privatelink', '17-savings', '18-classic-load-balancer']) {
+  for (const name of ['04-blackhole-routes', '07-alb-private-targets', '08-nlb-client-ip-preservation', '12-network-firewall', '13-inspection-vpc', '16-privatelink', '17-savings', '18-classic-load-balancer', '19-api-gateway-and-function-urls']) {
     it.skipIf(!hasJq)(`builds an equivalent snapshot for ${name}`, () => {
       const { snap, calls } = runScript(name);
       expect(snap.source).toBe('aws-cli');
@@ -179,6 +203,18 @@ describe('scripts/cloudshell-collect.sh', () => {
       for (const c of calls) expect(c.split(':')[1]).toMatch(READ_ONLY_OPERATION);
     });
   }
+
+  it.skipIf(!hasJq)('reads APIs and function URLs with the script, keeping environment and stage variables out', () => {
+    const { snap, calls } = runScript('19-api-gateway-and-function-urls');
+    const ep = (s: unknown) => JSON.stringify(analyzeExposure(normalize(s)).endpoints);
+    expect(ep(snap)).toEqual(ep(fixture('19-api-gateway-and-function-urls')));
+    expect(calls.filter((c) => c === 'lambda:GetPolicy')).toHaveLength(4);
+    expect(JSON.stringify(snap)).not.toMatch(/secret-env-value|stage-variable-value|DB_PASSWORD|null/);
+    // a refused GetPolicy leaves every policy out, and is recorded
+    const denied = runScript('19-api-gateway-and-function-urls', 'GetPolicy').snap;
+    expect(denied.lambda?.Policies).toBeUndefined();
+    expect(denied.errors?.some((e) => e.api === 'lambda:GetPolicy')).toBe(true);
+  }, 30_000);
 
   it.skipIf(!hasJq)('keeps VPN tunnel keys out of the snapshot and still sees the on-premises links', () => {
     const { snap, calls } = runScript('15-hybrid');

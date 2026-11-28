@@ -106,7 +106,8 @@ describe('web console', () => {
     expect(html).not.toMatch(/<link[^>]+href="(?!data:)/);
     // url() only for embedded data and in-document SVG references (markers).
     expect(html).not.toMatch(/url\((?!["']?(data:|#))/);
-    expect(html).not.toMatch(/\bfetch\(|XMLHttpRequest|WebSocket|sendBeacon/);
+    // the word WebSocket appears as text (API Gateway WebSocket APIs); using one would need its constructor or the global
+    expect(html).not.toMatch(/\bfetch\(|XMLHttpRequest|new\s+WebSocket|WebSocket\s*\(|\.WebSocket\b|\[\s*["'`]WebSocket["'`]\s*\]|sendBeacon/);
   });
 
   it('opens on the dashboard with the sample data, clearly labelled', () => {

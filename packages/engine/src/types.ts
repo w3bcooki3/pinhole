@@ -469,6 +469,77 @@ export interface FirewallPolicy {
 }
 
 /** Everything the evaluator knows about one account and region. */
+// ---------------------------------------------------------------- Managed endpoints
+
+/** How a route is protected: none, AWS IAM (SigV4), a Cognito user pool, a JWT authorizer, a Lambda (custom) authorizer. */
+export type EndpointAuth = 'none' | 'iam' | 'cognito' | 'jwt' | 'custom';
+
+export interface EndpointIntegration {
+  /** vpc-link: a private integration into a VPC; lambda: a function; http: a public URL; other: AWS service, mock, Cloud Map. */
+  kind: 'vpc-link' | 'lambda' | 'http' | 'other';
+  vpcLinkId?: string;
+  /** Listener ARN (HTTP APIs), load balancer address (REST APIs), function ARN, or URL. */
+  target?: string;
+  /** Port from the integration address, when it names one. */
+  port?: number;
+}
+
+export interface EndpointRoute {
+  /** "GET /orders", "ANY /{proxy+}", "$default", "$connect". */
+  key: string;
+  auth: EndpointAuth;
+  /** REST APIs: the method also needs an API key (a usage-plan key, not a credential). */
+  apiKey: boolean;
+  integration?: EndpointIntegration;
+}
+
+/** One statement of a resource policy, reduced to what decides who can call. */
+export interface PolicyStatement {
+  effect: 'Allow' | 'Deny';
+  /** Principal "*" or {"AWS": "*"}. */
+  anyone: boolean;
+  /** Actions that apply to calling it (execute-api:Invoke, lambda:InvokeFunctionUrl, lambda:InvokeFunction or a wildcard). */
+  invoke: boolean;
+  /** The actions, in lower case. */
+  actions: string[];
+  sourceIps: string[];
+  notSourceIps: string[];
+  sourceVpces: string[];
+  /** Conditions other than the ones above; the statement is then not decided here. */
+  otherConditions: string[];
+}
+
+/** An API Gateway API or a Lambda function URL: a door into the account that no security group guards. */
+export interface ManagedEndpoint {
+  kind: 'rest-api' | 'http-api' | 'websocket-api' | 'function-url';
+  id: string;
+  name: string;
+  urls: string[];
+  /** REST APIs: EDGE, REGIONAL or PRIVATE. */
+  endpointTypes: string[];
+  /** The execute-api address is turned off: the API answers only on custom domain names. */
+  defaultEndpointDisabled: boolean;
+  routes: EndpointRoute[];
+  /** Undefined when there is no resource policy; null when the snapshot does not say. */
+  policy?: PolicyStatement[] | null;
+  stages: string[];
+  /** Lambda function URLs: the function, and the VPC it runs in. */
+  functionArn?: string;
+  functionVpc?: { vpcId?: string; subnetIds: string[]; securityGroupIds: string[] };
+  /** Lambda function URLs: CORS origins allowed. */
+  corsOrigins?: string[];
+}
+
+/** An API Gateway VPC link. Version 1 (REST APIs) targets Network Load Balancers; version 2 (HTTP APIs) has interfaces in subnets. */
+export interface VpcLink {
+  id: string;
+  name: string;
+  version: 1 | 2;
+  targetArns: string[];
+  subnetIds: string[];
+  securityGroupIds: string[];
+}
+
 export interface NetworkModel {
   accountId?: string;
   region?: string;
@@ -500,6 +571,9 @@ export interface NetworkModel {
   firewalls: Map<string, Firewall>;
   firewallPolicies: Map<string, FirewallPolicy>;
   firewallRuleGroups: Map<string, FirewallRuleGroup>;
+  /** API Gateway APIs and Lambda function URLs; absent when the snapshot has none of them. */
+  endpoints?: ManagedEndpoint[];
+  vpcLinks?: Map<string, VpcLink>;
   /** Raw route-table entries the normaliser could not interpret, etc. */
   warnings: Warning[];
 }
