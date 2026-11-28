@@ -7,6 +7,16 @@ All notable changes to this project are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- Classic Load Balancers are analysed. The collector and the CloudShell script read
+  them (`elasticloadbalancing:DescribeLoadBalancers`, already in the policy, and the
+  new `DescribeInstanceHealth`), and so does plain `aws elb describe-load-balancers`
+  output. Each listener is checked from the internet through the load balancer's
+  security groups and network ACLs, then from its nodes to every registered
+  instance, like an Application Load Balancer. Findings are named `CLB <name>`.
+  Before, they were only listed as not analysed. Fixture 18 covers an HTTP listener,
+  a forgotten SSH pass-through listener, a blocked instance and an internal one.
+- A security group that allows a prefix list whose entries are not in the snapshot
+  now raises `prefix-list-entries-missing` instead of reporting nothing for it.
 - Reading input: a new reader in the engine, used by the console and the
   CLI, loads Pinhole snapshots and also plain AWS CLI JSON output (one file
   per describe command, assembled into one snapshot per account and Region,

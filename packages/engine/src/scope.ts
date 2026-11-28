@@ -5,7 +5,7 @@
  * Out of scope: the rules inside third-party appliances behind Gateway Load
  * Balancer endpoints (followed, assumed to pass, and marked), routes to
  * instances or interfaces acting as appliances, Global Accelerator,
- * CloudFront, Classic Load Balancers, and the on-premises side of VPN and
+ * CloudFront, Classic Load Balancers missing from the snapshot, and the on-premises side of VPN and
  * Direct Connect (followed up to the AWS gateway, then assumed to pass).
  */
 import { DOCS } from './docs.js';
@@ -69,14 +69,16 @@ export function detectOutOfScope(model: NetworkModel): Warning[] {
     add({ code: 'global-accelerator', message: 'Global Accelerator interfaces are present; internet reachability through accelerators is not modelled.', resourceIds: ga.map((e) => e.id), docUrl: DOCS.globalAccelerator });
   }
   // Classic Load Balancer nodes carry the description "ELB <name>"; v2 nodes
-  // use "ELB app/...", "ELB net/..." or "ELB gwy/...". Classic ones are not collected.
+  // use "ELB app/...", "ELB net/..." or "ELB gwy/...". Classic ones are analysed when the snapshot
+  // has their description (collected since 0.3); only the others are reported here.
+  const collected = new Set([...model.loadBalancers.values()].filter((l) => l.type === 'classic').map((l) => l.name));
   const classic = new Map<string, string[]>();
   for (const e of model.enis.values()) {
     const m = /^ELB ([^/]+)$/.exec(e.description);
-    if (m) classic.set(m[1]!, [...(classic.get(m[1]!) ?? []), e.id]);
+    if (m && !collected.has(m[1]!)) classic.set(m[1]!, [...(classic.get(m[1]!) ?? []), e.id]);
   }
   if (classic.size) {
-    add({ code: 'classic-load-balancer', message: `Classic Load Balancers are present and not analysed: ${[...classic.keys()].join(', ')}. Their listeners may be reachable from the internet.`, resourceIds: [...classic.values()].flat(), docUrl: DOCS.classicElb });
+    add({ code: 'classic-load-balancer', message: `Classic Load Balancers are present and not analysed: ${[...classic.keys()].join(', ')}. Their listeners may be reachable from the internet. Collect the snapshot again (it needs elasticloadbalancing:DescribeLoadBalancers) to analyse them.`, resourceIds: [...classic.values()].flat(), docUrl: DOCS.classicElb });
   }
   const cf = [...model.prefixLists.values()].filter((p) => p.name.includes('cloudfront'));
   const cfUsed = cf.filter((p) => [...model.securityGroups.values()].some((g) => g.ingress.some((r) => r.prefixListId === p.id)));

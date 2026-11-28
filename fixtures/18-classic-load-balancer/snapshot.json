@@ -1,0 +1,508 @@
+{
+  "schemaVersion": 1,
+  "source": "fixture",
+  "collectedAt": "2026-11-27T00:00:00Z",
+  "accountId": "111122223333",
+  "region": "us-east-1",
+  "ec2": {
+    "Vpcs": [
+      {
+        "VpcId": "vpc-1",
+        "CidrBlock": "10.0.0.0/16"
+      }
+    ],
+    "Subnets": [
+      {
+        "SubnetId": "subnet-pub-a",
+        "VpcId": "vpc-1",
+        "CidrBlock": "10.0.1.0/24",
+        "AvailabilityZone": "us-east-1a"
+      },
+      {
+        "SubnetId": "subnet-pub-b",
+        "VpcId": "vpc-1",
+        "CidrBlock": "10.0.2.0/24",
+        "AvailabilityZone": "us-east-1b"
+      },
+      {
+        "SubnetId": "subnet-app",
+        "VpcId": "vpc-1",
+        "CidrBlock": "10.0.10.0/24",
+        "AvailabilityZone": "us-east-1a"
+      }
+    ],
+    "InternetGateways": [
+      {
+        "InternetGatewayId": "igw-1",
+        "Attachments": [
+          {
+            "VpcId": "vpc-1",
+            "State": "available"
+          }
+        ]
+      }
+    ],
+    "RouteTables": [
+      {
+        "RouteTableId": "rtb-pub",
+        "VpcId": "vpc-1",
+        "Associations": [
+          {
+            "SubnetId": "subnet-pub-a"
+          },
+          {
+            "SubnetId": "subnet-pub-b"
+          }
+        ],
+        "Routes": [
+          {
+            "DestinationCidrBlock": "10.0.0.0/16",
+            "GatewayId": "local",
+            "State": "active",
+            "Origin": "CreateRouteTable"
+          },
+          {
+            "DestinationCidrBlock": "0.0.0.0/0",
+            "GatewayId": "igw-1",
+            "State": "active",
+            "Origin": "CreateRoute"
+          }
+        ]
+      },
+      {
+        "RouteTableId": "rtb-app",
+        "VpcId": "vpc-1",
+        "Associations": [
+          {
+            "Main": true
+          }
+        ],
+        "Routes": [
+          {
+            "DestinationCidrBlock": "10.0.0.0/16",
+            "GatewayId": "local",
+            "State": "active",
+            "Origin": "CreateRouteTable"
+          }
+        ]
+      }
+    ],
+    "NetworkAcls": [
+      {
+        "NetworkAclId": "acl-1",
+        "VpcId": "vpc-1",
+        "IsDefault": true,
+        "Associations": [
+          {
+            "SubnetId": "subnet-pub-a"
+          },
+          {
+            "SubnetId": "subnet-pub-b"
+          },
+          {
+            "SubnetId": "subnet-app"
+          }
+        ],
+        "Entries": [
+          {
+            "RuleNumber": 100,
+            "Protocol": "-1",
+            "RuleAction": "allow",
+            "Egress": false,
+            "CidrBlock": "0.0.0.0/0"
+          },
+          {
+            "RuleNumber": 32767,
+            "Protocol": "-1",
+            "RuleAction": "deny",
+            "Egress": false,
+            "CidrBlock": "0.0.0.0/0"
+          },
+          {
+            "RuleNumber": 100,
+            "Protocol": "-1",
+            "RuleAction": "allow",
+            "Egress": true,
+            "CidrBlock": "0.0.0.0/0"
+          },
+          {
+            "RuleNumber": 32767,
+            "Protocol": "-1",
+            "RuleAction": "deny",
+            "Egress": true,
+            "CidrBlock": "0.0.0.0/0"
+          }
+        ]
+      }
+    ],
+    "SecurityGroups": [
+      {
+        "GroupId": "sg-elb",
+        "GroupName": "legacy-web-elb",
+        "VpcId": "vpc-1"
+      },
+      {
+        "GroupId": "sg-elb-internal",
+        "GroupName": "reports-elb",
+        "VpcId": "vpc-1"
+      },
+      {
+        "GroupId": "sg-app",
+        "GroupName": "app",
+        "VpcId": "vpc-1"
+      },
+      {
+        "GroupId": "sg-app-wrong",
+        "GroupName": "app-wrong",
+        "VpcId": "vpc-1"
+      }
+    ],
+    "SecurityGroupRules": [
+      {
+        "SecurityGroupRuleId": "sgr-elb-80",
+        "GroupId": "sg-elb",
+        "IsEgress": false,
+        "IpProtocol": "tcp",
+        "FromPort": 80,
+        "ToPort": 80,
+        "CidrIpv4": "0.0.0.0/0"
+      },
+      {
+        "SecurityGroupRuleId": "sgr-elb-22",
+        "GroupId": "sg-elb",
+        "IsEgress": false,
+        "IpProtocol": "tcp",
+        "FromPort": 22,
+        "ToPort": 22,
+        "CidrIpv4": "0.0.0.0/0"
+      },
+      {
+        "SecurityGroupRuleId": "sgr-elb-out",
+        "GroupId": "sg-elb",
+        "IsEgress": true,
+        "IpProtocol": "-1",
+        "FromPort": -1,
+        "ToPort": -1,
+        "CidrIpv4": "0.0.0.0/0"
+      },
+      {
+        "SecurityGroupRuleId": "sgr-int-80",
+        "GroupId": "sg-elb-internal",
+        "IsEgress": false,
+        "IpProtocol": "tcp",
+        "FromPort": 80,
+        "ToPort": 80,
+        "CidrIpv4": "10.0.0.0/16"
+      },
+      {
+        "SecurityGroupRuleId": "sgr-int-out",
+        "GroupId": "sg-elb-internal",
+        "IsEgress": true,
+        "IpProtocol": "-1",
+        "FromPort": -1,
+        "ToPort": -1,
+        "CidrIpv4": "0.0.0.0/0"
+      },
+      {
+        "SecurityGroupRuleId": "sgr-app-8080",
+        "GroupId": "sg-app",
+        "IsEgress": false,
+        "IpProtocol": "tcp",
+        "FromPort": 8080,
+        "ToPort": 8080,
+        "ReferencedGroupInfo": {
+          "GroupId": "sg-elb"
+        }
+      },
+      {
+        "SecurityGroupRuleId": "sgr-app-22",
+        "GroupId": "sg-app",
+        "IsEgress": false,
+        "IpProtocol": "tcp",
+        "FromPort": 22,
+        "ToPort": 22,
+        "ReferencedGroupInfo": {
+          "GroupId": "sg-elb"
+        }
+      },
+      {
+        "SecurityGroupRuleId": "sgr-app-out",
+        "GroupId": "sg-app",
+        "IsEgress": true,
+        "IpProtocol": "-1",
+        "FromPort": -1,
+        "ToPort": -1,
+        "CidrIpv4": "0.0.0.0/0"
+      },
+      {
+        "SecurityGroupRuleId": "sgr-wrong-8080",
+        "GroupId": "sg-app-wrong",
+        "IsEgress": false,
+        "IpProtocol": "tcp",
+        "FromPort": 8080,
+        "ToPort": 8080,
+        "CidrIpv4": "10.0.10.0/24"
+      },
+      {
+        "SecurityGroupRuleId": "sgr-wrong-out",
+        "GroupId": "sg-app-wrong",
+        "IsEgress": true,
+        "IpProtocol": "-1",
+        "FromPort": -1,
+        "ToPort": -1,
+        "CidrIpv4": "0.0.0.0/0"
+      }
+    ],
+    "NetworkInterfaces": [
+      {
+        "NetworkInterfaceId": "eni-elb-a",
+        "SubnetId": "subnet-pub-a",
+        "VpcId": "vpc-1",
+        "InterfaceType": "interface",
+        "PrivateIpAddresses": [
+          {
+            "PrivateIpAddress": "10.0.1.50",
+            "Primary": true,
+            "Association": {
+              "PublicIp": "54.0.0.50",
+              "IpOwnerId": "amazon-elb"
+            }
+          }
+        ],
+        "Groups": [
+          {
+            "GroupId": "sg-elb"
+          }
+        ],
+        "Description": "ELB legacy-web",
+        "RequesterManaged": true
+      },
+      {
+        "NetworkInterfaceId": "eni-elb-b",
+        "SubnetId": "subnet-pub-b",
+        "VpcId": "vpc-1",
+        "InterfaceType": "interface",
+        "PrivateIpAddresses": [
+          {
+            "PrivateIpAddress": "10.0.2.50",
+            "Primary": true,
+            "Association": {
+              "PublicIp": "54.0.0.51",
+              "IpOwnerId": "amazon-elb"
+            }
+          }
+        ],
+        "Groups": [
+          {
+            "GroupId": "sg-elb"
+          }
+        ],
+        "Description": "ELB legacy-web",
+        "RequesterManaged": true
+      },
+      {
+        "NetworkInterfaceId": "eni-int-a",
+        "SubnetId": "subnet-pub-a",
+        "VpcId": "vpc-1",
+        "InterfaceType": "interface",
+        "PrivateIpAddresses": [
+          {
+            "PrivateIpAddress": "10.0.1.60",
+            "Primary": true
+          }
+        ],
+        "Groups": [
+          {
+            "GroupId": "sg-elb-internal"
+          }
+        ],
+        "Description": "ELB reports",
+        "RequesterManaged": true
+      },
+      {
+        "NetworkInterfaceId": "eni-app1",
+        "SubnetId": "subnet-app",
+        "VpcId": "vpc-1",
+        "InterfaceType": "interface",
+        "PrivateIpAddresses": [
+          {
+            "PrivateIpAddress": "10.0.10.11",
+            "Primary": true
+          }
+        ],
+        "Groups": [
+          {
+            "GroupId": "sg-app"
+          }
+        ],
+        "Attachment": {
+          "InstanceId": "i-app1",
+          "DeviceIndex": 0
+        }
+      },
+      {
+        "NetworkInterfaceId": "eni-app2",
+        "SubnetId": "subnet-app",
+        "VpcId": "vpc-1",
+        "InterfaceType": "interface",
+        "PrivateIpAddresses": [
+          {
+            "PrivateIpAddress": "10.0.10.12",
+            "Primary": true
+          }
+        ],
+        "Groups": [
+          {
+            "GroupId": "sg-app-wrong"
+          }
+        ],
+        "Attachment": {
+          "InstanceId": "i-app2",
+          "DeviceIndex": 0
+        }
+      }
+    ],
+    "Instances": [
+      {
+        "InstanceId": "i-app1",
+        "State": {
+          "Name": "running"
+        },
+        "NetworkInterfaces": [
+          {
+            "NetworkInterfaceId": "eni-app1",
+            "Attachment": {
+              "DeviceIndex": 0
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": "app1"
+          }
+        ]
+      },
+      {
+        "InstanceId": "i-app2",
+        "State": {
+          "Name": "running"
+        },
+        "NetworkInterfaces": [
+          {
+            "NetworkInterfaceId": "eni-app2",
+            "Attachment": {
+              "DeviceIndex": 0
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": "app2"
+          }
+        ]
+      }
+    ]
+  },
+  "elb": {
+    "LoadBalancerDescriptions": [
+      {
+        "LoadBalancerName": "legacy-web",
+        "Scheme": "internet-facing",
+        "VPCId": "vpc-1",
+        "Subnets": [
+          "subnet-pub-a",
+          "subnet-pub-b"
+        ],
+        "SecurityGroups": [
+          "sg-elb"
+        ],
+        "Instances": [
+          {
+            "InstanceId": "i-app1"
+          },
+          {
+            "InstanceId": "i-app2"
+          }
+        ],
+        "ListenerDescriptions": [
+          {
+            "Listener": {
+              "Protocol": "HTTP",
+              "LoadBalancerPort": 80,
+              "InstanceProtocol": "HTTP",
+              "InstancePort": 8080
+            }
+          },
+          {
+            "Listener": {
+              "Protocol": "TCP",
+              "LoadBalancerPort": 22,
+              "InstanceProtocol": "TCP",
+              "InstancePort": 22
+            }
+          }
+        ],
+        "HealthCheck": {
+          "Target": "HTTP:8080/health"
+        },
+        "SourceSecurityGroup": {
+          "OwnerAlias": "111122223333",
+          "GroupName": "legacy-web-elb"
+        }
+      },
+      {
+        "LoadBalancerName": "reports",
+        "Scheme": "internal",
+        "VPCId": "vpc-1",
+        "Subnets": [
+          "subnet-pub-a"
+        ],
+        "SecurityGroups": [
+          "sg-elb-internal"
+        ],
+        "Instances": [
+          {
+            "InstanceId": "i-app1"
+          }
+        ],
+        "ListenerDescriptions": [
+          {
+            "Listener": {
+              "Protocol": "HTTP",
+              "LoadBalancerPort": 80,
+              "InstanceProtocol": "HTTP",
+              "InstancePort": 8080
+            }
+          }
+        ],
+        "HealthCheck": {
+          "Target": "TCP:8080"
+        },
+        "SourceSecurityGroup": {
+          "OwnerAlias": "111122223333",
+          "GroupName": "reports-elb"
+        }
+      }
+    ],
+    "InstanceHealth": {
+      "legacy-web": [
+        {
+          "InstanceId": "i-app1",
+          "State": "InService"
+        },
+        {
+          "InstanceId": "i-app2",
+          "State": "OutOfService"
+        }
+      ],
+      "reports": [
+        {
+          "InstanceId": "i-app1",
+          "State": "InService"
+        }
+      ]
+    }
+  }
+}

@@ -32,7 +32,7 @@ const findingKeys = (s: unknown) =>
     .sort();
 
 describe('collectSnapshot', () => {
-  for (const name of ['04-blackhole-routes', '07-alb-private-targets', '08-nlb-client-ip-preservation', '12-network-firewall', '13-inspection-vpc', '15-hybrid', '16-privatelink', '17-savings']) {
+  for (const name of ['04-blackhole-routes', '07-alb-private-targets', '08-nlb-client-ip-preservation', '12-network-firewall', '13-inspection-vpc', '15-hybrid', '16-privatelink', '17-savings', '18-classic-load-balancer']) {
     it(`reproduces fixture ${name} through paginated API calls`, async () => {
       const original = fixture(name);
       const { send, calls } = fakeSend(original);
@@ -57,6 +57,21 @@ describe('collectSnapshot', () => {
     expect(calls.filter((c) => c === 'ec2:DescribeVpcEndpointServicePermissions')).toHaveLength(3);
     const pl = (s: unknown) => JSON.stringify(analyzePrivateLink(normalize(s)));
     expect(pl(snap)).toEqual(pl(fixture('16-privatelink')));
+  });
+
+  it('reads Classic Load Balancers and the health of their instances', async () => {
+    const { send, calls } = fakeSend(fixture('18-classic-load-balancer'));
+    const snap = await collectSnapshot(send, { region: 'us-east-1' });
+    expect(calls.filter((c) => c === 'elb:DescribeInstanceHealth')).toHaveLength(2);
+    expect(snap.elb?.LoadBalancerDescriptions?.map((l) => l.LoadBalancerName).sort()).toEqual(['legacy-web', 'reports']);
+    // Only the fields Pinhole uses are kept.
+    expect(snap.elb?.InstanceHealth?.['legacy-web']).toEqual([{ InstanceId: 'i-app1', State: 'InService' }, { InstanceId: 'i-app2', State: 'OutOfService' }]);
+    expect(findingKeys(snap).some((k) => k.includes('loadbalancer/legacy-web tcp/22-22'))).toBe(true);
+  });
+
+  it('leaves the Classic section out when the account has none', async () => {
+    const { send } = fakeSend(fixture('07-alb-private-targets'));
+    expect((await collectSnapshot(send, { region: 'us-east-1' })).elb).toBeUndefined();
   });
 
   it('reads Elastic IPs, including those attached to nothing', async () => {
@@ -113,7 +128,7 @@ describe('collectSnapshot', () => {
 describe('IAM policy', () => {
   const policy = JSON.parse(readFileSync(join(repo, 'docs/iam-policy.json'), 'utf8'));
   const actions: string[] = policy.Statement.flatMap((s: { Action: string[] }) => s.Action);
-  const prefix = { ec2: 'ec2', elbv2: 'elasticloadbalancing', 'network-firewall': 'network-firewall', sts: 'sts' } as const;
+  const prefix = { ec2: 'ec2', elbv2: 'elasticloadbalancing', elb: 'elasticloadbalancing', 'network-firewall': 'network-firewall', sts: 'sts' } as const;
 
   it('grants every operation the collector can call (sts:GetCallerIdentity needs no permission)', () => {
     for (const { service, operation } of COLLECTOR_OPERATIONS) {
@@ -123,7 +138,8 @@ describe('IAM policy', () => {
   });
 
   it('grants nothing else, and nothing that is not read-only', () => {
-    const expected = COLLECTOR_OPERATIONS.filter((o) => o.service !== 'sts').map((o) => `${prefix[o.service]}:${o.operation}`);
+    // Classic and v2 load balancers share IAM action names (elasticloadbalancing:DescribeLoadBalancers).
+    const expected = [...new Set(COLLECTOR_OPERATIONS.filter((o) => o.service !== 'sts').map((o) => `${prefix[o.service]}:${o.operation}`))];
     expect([...actions].sort()).toEqual([...expected].sort());
     for (const a of actions) expect(a.split(':')[1]).toMatch(READ_ONLY_OPERATION);
   });
@@ -154,7 +170,7 @@ describe('scripts/cloudshell-collect.sh', () => {
     return { snap: JSON.parse(readFileSync(out, 'utf8')) as Snapshot, calls: readFileSync(log, 'utf8').trim().split('\n') };
   }
 
-  for (const name of ['04-blackhole-routes', '07-alb-private-targets', '08-nlb-client-ip-preservation', '12-network-firewall', '13-inspection-vpc', '16-privatelink', '17-savings']) {
+  for (const name of ['04-blackhole-routes', '07-alb-private-targets', '08-nlb-client-ip-preservation', '12-network-firewall', '13-inspection-vpc', '16-privatelink', '17-savings', '18-classic-load-balancer']) {
     it.skipIf(!hasJq)(`builds an equivalent snapshot for ${name}`, () => {
       const { snap, calls } = runScript(name);
       expect(snap.source).toBe('aws-cli');

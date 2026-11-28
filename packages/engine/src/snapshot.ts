@@ -309,6 +309,19 @@ export interface RawRuleGroupDescription {
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
+/** DescribeLoadBalancers (Elastic Load Balancing v1) output. Only load balancers in a VPC are analysed. */
+export interface RawClassicLoadBalancer {
+  LoadBalancerName: string;
+  Scheme?: string;
+  VPCId?: string;
+  Subnets?: string[];
+  SecurityGroups?: string[];
+  Instances?: { InstanceId?: string }[];
+  ListenerDescriptions?: { Listener?: { Protocol?: string; LoadBalancerPort?: number; InstanceProtocol?: string; InstancePort?: number } }[];
+  /** For example "HTTP:80/health" or "TCP:8080". */
+  HealthCheck?: { Target?: string };
+}
+
 export interface RawLoadBalancer {
   LoadBalancerArn: string;
   LoadBalancerName?: string;
@@ -411,6 +424,12 @@ export interface Snapshot {
     /** DescribeTargetGroupAttributes output, keyed by target group ARN. */
     TargetGroupAttributes?: Record<string, { Key?: string; Value?: string }[]>;
   };
+  /** Classic Load Balancers (Elastic Load Balancing v1). */
+  elb?: {
+    LoadBalancerDescriptions?: RawClassicLoadBalancer[];
+    /** DescribeInstanceHealth output, keyed by load balancer name. */
+    InstanceHealth?: Record<string, { InstanceId?: string; State?: string }[]>;
+  };
   /** AWS Network Firewall: firewalls, and the policies and rule groups they use, keyed by ARN. */
   networkFirewall?: {
     Firewalls?: RawFirewallDescription[];
@@ -437,7 +456,7 @@ export function assertSnapshot(value: unknown): asserts value is Snapshot {
       `Unsupported snapshot schemaVersion ${JSON.stringify(v.schemaVersion)}; this build reads version ${SNAPSHOT_SCHEMA_VERSION}.`,
     );
   }
-  for (const key of ['ec2', 'elbv2', 'networkFirewall'] as const) {
+  for (const key of ['ec2', 'elbv2', 'elb', 'networkFirewall'] as const) {
     if (v[key] !== undefined && (typeof v[key] !== 'object' || v[key] === null || Array.isArray(v[key]))) {
       throw new SnapshotError(`Snapshot field "${key}" must be an object.`);
     }
@@ -540,6 +559,15 @@ const SNAPSHOT: Spec = obj({
     TargetGroups: arr(obj({ TargetGroupArn: ARN, TargetGroupName: 'text', Protocol: 'str', Port: 'port', TargetType: 'str', VpcId: 'str', HealthCheckPort: 'str', LoadBalancerArns: arr(ARN) }, ['TargetGroupArn'])),
     TargetHealth: { map: arr(obj({ Target: obj({ Id: 'str', Port: 'port', AvailabilityZone: 'str' }), TargetHealth: obj({ State: 'str' }) })) },
     TargetGroupAttributes: { map: arr(obj({ Key: 'str', Value: 'text' })) },
+  }),
+  elb: obj({
+    LoadBalancerDescriptions: arr(obj({
+      LoadBalancerName: { re: /^[A-Za-z0-9-]{1,32}$/, what: 'a Classic Load Balancer name' }, Scheme: 'str', VPCId: 'str', Subnets: arr('str'), SecurityGroups: arr('str'),
+      Instances: arr(obj({ InstanceId: 'str' })),
+      ListenerDescriptions: arr(obj({ Listener: obj({ Protocol: 'str', LoadBalancerPort: 'port', InstanceProtocol: 'str', InstancePort: 'port' }) })),
+      HealthCheck: obj({ Target: 'text' }),
+    }, ['LoadBalancerName'])),
+    InstanceHealth: { map: arr(obj({ InstanceId: 'str', State: 'str' })) },
   }),
   networkFirewall: obj({
     Firewalls: arr(obj({

@@ -20,7 +20,7 @@ import type { ExposureReport } from './exposure.js';
 import { displayName, isElbNode, routeTableForSubnet } from './topology.js';
 import type { Eni, LoadBalancer, NetworkModel, RouteTable } from './types.js';
 
-/** us-east-1 list prices in USD, checked November 2026 on aws.amazon.com/vpc/pricing and aws.amazon.com/elasticloadbalancing/pricing. */
+/** us-east-1 list prices in USD, checked November 2026 on aws.amazon.com/vpc/pricing and aws.amazon.com/elasticloadbalancing/pricing (Classic: .../classicloadbalancer/pricing). */
 export const PRICES = {
   publicIpv4Hour: 0.005,
   natGatewayHour: 0.045,
@@ -28,6 +28,7 @@ export const PRICES = {
   albHour: 0.0225,
   nlbHour: 0.0225,
   gwlbHour: 0.0125,
+  clbHour: 0.025,
   crossAzGb: 0.01,
   hoursPerMonth: 730,
   region: 'us-east-1',
@@ -76,7 +77,7 @@ function releaseCommands(ip: string, eip?: { id: string; associationId?: string 
   return [...(attached ? [`aws ec2 disassociate-address --association-id ${look('AssociationId')}`] : []), `aws ec2 release-address --allocation-id ${look('AllocationId')}`];
 }
 
-const lbHour = (lb: LoadBalancer) => (lb.type === 'gateway' ? PRICES.gwlbHour : lb.type === 'network' ? PRICES.nlbHour : PRICES.albHour);
+const lbHour = (lb: LoadBalancer) => (lb.type === 'gateway' ? PRICES.gwlbHour : lb.type === 'network' ? PRICES.nlbHour : lb.type === 'classic' ? PRICES.clbHour : PRICES.albHour);
 
 /** Route tables that some traffic follows: associated with a subnet (explicitly, or as the main table) or with a gateway. */
 function usedRouteTables(model: NetworkModel): Set<string> {

@@ -43,6 +43,11 @@ import {
   DescribeTargetHealthCommand,
   DescribeTargetGroupAttributesCommand,
 } from '@aws-sdk/client-elastic-load-balancing-v2';
+import {
+  ElasticLoadBalancingClient,
+  DescribeLoadBalancersCommand as DescribeClassicLoadBalancersCommand,
+  DescribeInstanceHealthCommand,
+} from '@aws-sdk/client-elastic-load-balancing';
 import { STSClient, GetCallerIdentityCommand } from '@aws-sdk/client-sts';
 import { fromIni } from '@aws-sdk/credential-providers';
 import type { Send, Service } from './collect.js';
@@ -87,6 +92,10 @@ const COMMANDS: Record<Service, Record<string, CommandCtor>> = {
     DescribeTargetHealth: DescribeTargetHealthCommand,
     DescribeTargetGroupAttributes: DescribeTargetGroupAttributesCommand,
   },
+  elb: {
+    DescribeLoadBalancers: DescribeClassicLoadBalancersCommand,
+    DescribeInstanceHealth: DescribeInstanceHealthCommand,
+  },
   'network-firewall': {
     ListFirewalls: ListFirewallsCommand,
     DescribeFirewall: DescribeFirewallCommand,
@@ -109,6 +118,7 @@ export function sdkSender(opts: { region: string; profile?: string }): Send {
   const clients: Record<Service, { send: (cmd: any) => Promise<any> }> = {
     ec2: new EC2Client(config),
     elbv2: new ElasticLoadBalancingV2Client(config),
+    elb: new ElasticLoadBalancingClient(config),
     'network-firewall': new NetworkFirewallClient(config),
     sts: new STSClient(config),
   };

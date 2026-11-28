@@ -313,7 +313,8 @@ export interface PrefixList {
 export interface LoadBalancer {
   arn: string;
   name: string;
-  type: 'application' | 'network' | 'gateway';
+  /** classic: a Classic Load Balancer (v1); its listeners are modelled as listeners with one instance target group each. */
+  type: 'application' | 'network' | 'gateway' | 'classic';
   scheme: 'internet-facing' | 'internal';
   vpcId: string;
   subnetIds: string[];

@@ -24,7 +24,7 @@ export function respond(snap, service, op, input, pageSize = 1) {
     const start = Number(input.NextToken ?? input.Marker ?? 0);
     const items = (list ?? []).slice(start, start + pageSize);
     const next = start + pageSize < (list ?? []).length ? String(start + pageSize) : undefined;
-    return { [key]: items, ...(next ? (service === 'elbv2' ? { NextMarker: next } : { NextToken: next }) : {}) };
+    return { [key]: items, ...(next ? (service === 'elbv2' || service === 'elb' ? { NextMarker: next } : { NextToken: next }) : {}) };
   };
   switch (`${service}:${op}`) {
     case 'sts:GetCallerIdentity': return { Account: snap.accountId ?? '111122223333' };
@@ -67,6 +67,10 @@ export function respond(snap, service, op, input, pageSize = 1) {
     case 'elbv2:DescribeTargetGroups': return page('TargetGroups', elb.TargetGroups);
     case 'elbv2:DescribeTargetHealth': return { TargetHealthDescriptions: (elb.TargetHealth ?? {})[input.TargetGroupArn] ?? [] };
     case 'elbv2:DescribeTargetGroupAttributes': return { Attributes: (elb.TargetGroupAttributes ?? {})[input.TargetGroupArn] ?? [] };
+    // Classic Load Balancers. Real health responses also carry a reason code and description.
+    case 'elb:DescribeLoadBalancers': return page('LoadBalancerDescriptions', snap.elb?.LoadBalancerDescriptions);
+    case 'elb:DescribeInstanceHealth':
+      return { InstanceStates: ((snap.elb?.InstanceHealth ?? {})[input.LoadBalancerName] ?? []).map((h) => ({ ...h, ReasonCode: 'N/A', Description: 'N/A' })) };
     case 'network-firewall:ListFirewalls': return page('Firewalls', (snap.networkFirewall?.Firewalls ?? []).map((f) => ({ FirewallName: f.Firewall.FirewallName, FirewallArn: f.Firewall.FirewallArn })));
     case 'network-firewall:DescribeFirewall': {
       const f = (snap.networkFirewall?.Firewalls ?? []).find((x) => x.Firewall.FirewallArn === input.FirewallArn);

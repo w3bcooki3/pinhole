@@ -6,6 +6,7 @@
  *    concatenated in one file, such as `cat *.json > all.json`);
  *  - plain AWS CLI JSON output (`aws ec2 describe-security-groups > sg.json`,
  *    describe-instances, describe-route-tables, elbv2 describe-load-balancers,
+ *    elb describe-load-balancers (Classic),
  *    network-firewall describe-firewall and so on), assembled into one
  *    snapshot per account and Region;
  *  - text in UTF-8 or UTF-16 (what Windows PowerShell's `>` writes), with or
@@ -354,7 +355,6 @@ const NOT_NETWORK: [RegExp, string][] = [
   [/^(Statement|Version)$/, 'an IAM policy'],
   [/^(AWSTemplateFormatVersion|Resources)$/, 'a CloudFormation template'],
   [/^(format_version|terraform_version|planned_values|resource_changes)$/, 'a Terraform plan or state. A plan is checked against a snapshot with `pinhole plan SNAPSHOT --terraform plan.json`'],
-  [/^(LoadBalancerDescriptions)$/, 'Classic Load Balancer output, which Pinhole does not analyse'],
   [/^(configurationItems|ConfigurationItems)$/, 'AWS Config output. Collect with the Pinhole collector or the CloudShell script instead'],
   [/^(UserId|Account|Arn)$/, 'the output of aws sts get-caller-identity'],
 ];
@@ -389,7 +389,8 @@ function scopeOf(v: unknown): { account?: string; region?: string } {
     if (!isObj(x)) return;
     for (const [k, y] of Object.entries(x)) {
       if (typeof y === 'string') {
-        if (!account && (k === 'OwnerId' || k === 'AccountId') && /^\d{12}$/.test(y)) account = y;
+        // OwnerAlias: a Classic Load Balancer's source security group owner, the account ID in a VPC.
+        if (!account && (k === 'OwnerId' || k === 'AccountId' || k === 'OwnerAlias') && /^\d{12}$/.test(y)) account = y;
         if (!region && k === 'AvailabilityZone') region = /^([a-z]{2}(-gov|-iso[a-z]*)?-[a-z]+-\d+)/.exec(y)?.[1];
         const arn = /^arn:aws[\w-]*:[\w-]+:([a-z]{2}(?:-gov|-iso[a-z]*)?-[a-z]+-\d+):(\d{12}):/.exec(y);
         if (arn) {
@@ -407,6 +408,8 @@ interface RawPiece {
   name: string;
   ec2: Record<string, unknown[]>;
   elbv2: Record<string, unknown[]>;
+  /** Classic Load Balancers (elb describe-load-balancers). */
+  classic: unknown[];
   firewalls: Obj[];
   policies: Record<string, Obj>;
   ruleGroups: Record<string, Obj>;
@@ -416,7 +419,7 @@ interface RawPiece {
 /** Reads one value as raw AWS CLI output, or returns why it is not. */
 function rawPiece(v: unknown, name: string, notes: string[]): RawPiece | string {
   if (!isObj(v)) return 'not an object';
-  const piece: RawPiece = { name, ec2: {}, elbv2: {}, firewalls: [], policies: {}, ruleGroups: {}, scope: scopeOf(v) };
+  const piece: RawPiece = { name, ec2: {}, elbv2: {}, classic: [], firewalls: [], policies: {}, ruleGroups: {}, scope: scopeOf(v) };
   let used = 0;
   for (const [k, x] of Object.entries(v)) {
     if (k === 'NextToken' || k === 'Marker' || k === 'NextMarker') {
@@ -436,6 +439,11 @@ function rawPiece(v: unknown, name: string, notes: string[]): RawPiece | string 
     } else if (own(RAW_ELB, k) && Array.isArray(x)) {
       piece.elbv2[RAW_ELB[k]!] = x;
       used++;
+    } else if (k === 'LoadBalancerDescriptions' && Array.isArray(x)) {
+      piece.classic = x;
+      used++;
+    } else if (k === 'InstanceStates') {
+      notes.push(`${name}: instance health output does not say which load balancer it belongs to, so it was left out. The Pinhole collector and CloudShell script record it per load balancer.`);
     } else if (k === 'TargetHealthDescriptions') {
       notes.push(`${name}: target health output does not say which target group it belongs to, so it was left out. The Pinhole collector and CloudShell script record it per target group.`);
     } else if (k === 'Firewall' && isObj(x)) {
@@ -546,10 +554,12 @@ function assemble(raw: RawPiece[], result: IngestResult): void {
   for (const s of scopes.values()) {
     const ec2: Record<string, unknown[]> = {};
     const elbv2: Record<string, unknown[]> = {};
+    const classic: unknown[] = [];
     const fw = { Firewalls: [] as Obj[], FirewallPolicies: {} as Record<string, Obj>, RuleGroups: {} as Record<string, Obj> };
     for (const p of s.pieces) {
       for (const [k, list] of Object.entries(p.ec2)) mergeList((ec2[k] ??= []), list, own(ID_FIELD, k) ? ID_FIELD[k] : undefined);
       for (const [k, list] of Object.entries(p.elbv2)) mergeList((elbv2[k] ??= []), list, own(ID_FIELD, k) ? ID_FIELD[k] : undefined);
+      mergeList(classic, p.classic, 'LoadBalancerName');
       fw.Firewalls.push(...p.firewalls);
       for (const [arn, x] of Object.entries(p.policies)) if (!own(fw.FirewallPolicies, arn)) Object.defineProperty(fw.FirewallPolicies, arn, { value: x, enumerable: true, writable: true, configurable: true });
       for (const [arn, x] of Object.entries(p.ruleGroups)) if (!own(fw.RuleGroups, arn)) Object.defineProperty(fw.RuleGroups, arn, { value: x, enumerable: true, writable: true, configurable: true });
@@ -562,6 +572,7 @@ function assemble(raw: RawPiece[], result: IngestResult): void {
       ...(s.region ? { region: s.region } : {}),
       ec2,
       ...(Object.keys(elbv2).length ? { elbv2 } : {}),
+      ...(classic.length ? { elb: { LoadBalancerDescriptions: classic } } : {}),
       ...(fw.Firewalls.length || Object.keys(fw.FirewallPolicies).length ? { networkFirewall: fw } : {}),
     };
     const names = s.pieces.map((p) => p.name);

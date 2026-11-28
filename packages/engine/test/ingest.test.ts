@@ -81,11 +81,12 @@ describe('assembling plain AWS CLI output into a snapshot', () => {
       else if (Array.isArray(v)) files.push({ name: `${k}.json`, text: JSON.stringify({ [k]: v }, null, 4) });
     }
     for (const k of ['LoadBalancers', 'Listeners', 'TargetGroups']) if (fx.elbv2?.[k]) files.push({ name: `${k}.json`, text: JSON.stringify({ [k]: fx.elbv2[k] }) });
+    if (fx.elb) files.push({ name: 'classic.json', text: JSON.stringify({ LoadBalancerDescriptions: fx.elb.LoadBalancerDescriptions }) });
     return files;
   };
 
   it('gives the same internet exposure as the collected snapshot', () => {
-    for (const name of ['02-sg-to-sg-reference', '08-nlb-client-ip-preservation', '17-savings']) {
+    for (const name of ['02-sg-to-sg-reference', '08-nlb-client-ip-preservation', '17-savings', '18-classic-load-balancer']) {
       const fx = fixture(name);
       const r = ingest(asCliFiles(fx));
       const snap = one(r) as any;
@@ -95,9 +96,20 @@ describe('assembling plain AWS CLI output into a snapshot', () => {
         expect(snap.region).toBe(fx.region);
       }
       // Target health is per target group and cannot come from plain CLI output; compare without it.
-      const fxNoHealth = { ...fx, elbv2: fx.elbv2 ? { ...fx.elbv2, TargetHealth: undefined, TargetGroupAttributes: undefined } : undefined };
+      const fxNoHealth = { ...fx, elbv2: fx.elbv2 ? { ...fx.elbv2, TargetHealth: undefined, TargetGroupAttributes: undefined } : undefined, elb: fx.elb ? { ...fx.elb, InstanceHealth: undefined } : undefined };
       expect(findings(snap), name).toEqual(findings(fxNoHealth));
     }
+  });
+
+  it('reads Classic Load Balancer output, and says why instance health output is left out', () => {
+    const fx = fixture('18-classic-load-balancer');
+    const r = ingest([...asCliFiles(fx), { name: 'health.json', text: JSON.stringify({ InstanceStates: [{ InstanceId: 'i-app1', State: 'InService' }] }) }]);
+    expect(r.snapshots).toHaveLength(1);
+    const snap = r.snapshots[0]!.snapshot as any;
+    expect(snap.accountId).toBe('111122223333');
+    expect(snap.elb.LoadBalancerDescriptions.map((l: any) => l.LoadBalancerName)).toEqual(['legacy-web', 'reports']);
+    expect(r.notes.join(' ')).toMatch(/health\.json: instance health output does not say which load balancer/);
+    expect(findings(snap).some((k) => k.includes('loadbalancer/legacy-web'))).toBe(true);
   });
 
   it('finds the same savings from AWS CLI output as from the collected snapshot', () => {
@@ -176,7 +188,6 @@ describe('files that are not snapshots get a message that says what they are', (
     ['Terraform code', { name: 'main.tf', text: 'resource "aws_vpc" "main" {\n  cidr_block = "10.0.0.0/16"\n}' }, /Terraform code/],
     ['a Terraform plan', { name: 'plan.json', text: JSON.stringify({ format_version: '1.2', planned_values: {} }) }, /Terraform plan/],
     ['an IAM policy', { name: 'p.json', text: JSON.stringify({ Version: '2012-10-17', Statement: [] }) }, /IAM policy/],
-    ['classic ELB output', { name: 'elb.json', text: JSON.stringify({ LoadBalancerDescriptions: [] }) }, /Classic Load Balancer/],
     ['unrelated JSON', { name: 'x.json', text: JSON.stringify({ hello: 'world' }) }, /none of the fields Pinhole reads \(it has hello\)/],
     ['broken JSON, with where', { name: 'b.json', text: '{\n  "Vpcs": [\n    {"VpcId": "vpc-1",}\n    oops\n' }, /not valid JSON \(problem at line \d+, column \d+\)/],
     ['ZIP', { name: 'x.zip', bytes: new Uint8Array([0x50, 0x4b, 3, 4, 0, 0]) }, /ZIP archive/],

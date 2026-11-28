@@ -1,0 +1,108 @@
+{
+  "description": "A Classic Load Balancer left over from an old deployment: HTTP 80 to instances on 8080, and a TCP 22 listener passing SSH straight to the instances. One instance's security group allows the load balancer's group; the other allows only its own subnet, which does not include the load balancer nodes. A second, internal Classic Load Balancer is not reachable from the internet.",
+  "docs": [
+    "https://docs.aws.amazon.com/elasticloadbalancing/latest/classic/elb-vpc-security-groups.html",
+    "https://docs.aws.amazon.com/elasticloadbalancing/latest/classic/elb-listener-config.html",
+    "https://docs.aws.amazon.com/elasticloadbalancing/latest/classic/elb-internal-load-balancers.html"
+  ],
+  "paths": [
+    {
+      "name": "CLB node to an instance whose group allows the CLB's group",
+      "from": {
+        "eni": "eni-elb-a"
+      },
+      "to": {
+        "instance": "i-app1"
+      },
+      "protocol": "tcp",
+      "port": 8080,
+      "expect": {
+        "verdict": "reachable",
+        "sgRules": [
+          "sgr-app-8080"
+        ]
+      }
+    },
+    {
+      "name": "CLB node 10.0.1.50 is outside 10.0.10.0/24",
+      "from": {
+        "eni": "eni-elb-a"
+      },
+      "to": {
+        "instance": "i-app2"
+      },
+      "protocol": "tcp",
+      "port": 8080,
+      "expect": {
+        "verdict": "blocked",
+        "blockedAt": "dest-sg-ingress"
+      }
+    }
+  ],
+  "exposure": {
+    "exposed": [
+      {
+        "resource": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/legacy-web",
+        "protocol": "tcp",
+        "port": 80,
+        "returnPath": "all"
+      },
+      {
+        "resource": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/legacy-web",
+        "protocol": "tcp",
+        "port": 22,
+        "returnPath": "all"
+      }
+    ],
+    "notExposed": [
+      {
+        "resource": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/reports",
+        "protocol": "tcp",
+        "port": 80
+      },
+      {
+        "resource": "eni-elb-a",
+        "protocol": "tcp",
+        "port": 80
+      },
+      {
+        "resource": "eni-app1",
+        "protocol": "tcp",
+        "port": 8080
+      }
+    ],
+    "exactResources": [
+      "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/legacy-web"
+    ],
+    "lbTargets": [
+      {
+        "lb": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/legacy-web",
+        "listenerPort": 80,
+        "target": "i-app1",
+        "port": 8080,
+        "verdict": "reachable"
+      },
+      {
+        "lb": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/legacy-web",
+        "listenerPort": 80,
+        "target": "i-app2",
+        "port": 8080,
+        "verdict": "blocked"
+      },
+      {
+        "lb": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/legacy-web",
+        "listenerPort": 22,
+        "target": "i-app1",
+        "port": 22,
+        "verdict": "reachable"
+      },
+      {
+        "lb": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/legacy-web",
+        "listenerPort": 22,
+        "target": "i-app2",
+        "port": 22,
+        "verdict": "blocked"
+      }
+    ]
+  }
+}

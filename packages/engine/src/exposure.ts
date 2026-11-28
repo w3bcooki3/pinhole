@@ -317,8 +317,13 @@ export function inspection(hops: Hop[]): { inspectedBy?: string[]; caveats?: str
 
 // ------------------------------------------------------------------ load balancers
 
+/** Short label for a load balancer in finding names: ALB, NLB, CLB (Classic) or GWLB. */
+export function lbLabel(lb: LoadBalancer): string {
+  return { application: 'ALB', network: 'NLB', classic: 'CLB', gateway: 'GWLB' }[lb.type];
+}
+
 export function listenerProtocols(lb: LoadBalancer, protocol: string): ProtocolNumber[] {
-  if (lb.type === 'application') return [PROTO_TCP]; // HTTP and HTTPS
+  if (lb.type === 'application' || lb.type === 'classic') return [PROTO_TCP]; // HTTP, HTTPS, TCP and SSL
   switch (protocol.toUpperCase()) {
     case 'UDP':
     case 'QUIC':
@@ -415,7 +420,7 @@ function analyseLoadBalancer(model: NetworkModel, lb: LoadBalancer, counter: { c
     return findings;
   }
   warnUnknownPrefixLists(model, lb.securityGroupIds, lb.arn, warnings);
-  const docUrl = lb.type === 'application' ? DOCS.albSecurityGroups : DOCS.nlbSecurityGroups;
+  const docUrl = lb.type === 'application' ? DOCS.albSecurityGroups : lb.type === 'classic' ? DOCS.classicSecurityGroups : DOCS.nlbSecurityGroups;
   const listeners = model.listeners.filter((x) => x.loadBalancerArn === lb.arn);
   const dual = lb.ipAddressType === 'dualstack' || lb.ipAddressType === 'dualstack-without-public-ipv4';
   if (dual) findings.push(...analyseLoadBalancer6(model, lb, nodes, listeners, docUrl));
@@ -447,14 +452,14 @@ function analyseLoadBalancer(model: NetworkModel, lb: LoadBalancer, counter: { c
         const f = toFinding(model, group, {
           kind: 'load-balancer',
           resourceId: lb.arn,
-          resourceName: `${lb.type === 'application' ? 'ALB' : 'NLB'} ${lb.name}`,
+          resourceName: `${lbLabel(lb)} ${lb.name}`,
           vpcId: lb.vpcId,
           publicIps: nodes.flatMap((n) => n.publicAddresses.map((p) => p.publicIp)),
         });
         f.listener = { arn: l.arn, port: l.port, protocol: l.protocol };
         f.targets = evaluateTargets(model, lb, l.port, protocol, clientSample, l.targetGroupArns);
         if (reached.length < nodes.length) f.reasons.push(`reachable through ${reached.length} of ${nodes.length} load balancer nodes`);
-        f.trace = [{ stage: 'scope', decision: 'info', resourceId: lb.arn, detail: `${lb.scheme} ${lb.type} load balancer ${lb.name}, listener ${l.protocol}:${l.port}`, docUrl }, ...f.trace];
+        f.trace = [{ stage: 'scope', decision: 'info', resourceId: lb.arn, detail: `${lb.scheme} ${lb.type} load balancer ${lb.name}, listener ${l.protocol}:${l.port}${lb.type === 'classic' ? ' (Classic Load Balancer: forwards from its nodes, the client address is not kept)' : ''}`, docUrl }, ...f.trace];
         findings.push(f);
       }
     }
@@ -495,7 +500,7 @@ function analyseLoadBalancer6(model: NetworkModel, lb: LoadBalancer, nodes: Eni[
           kind: 'load-balancer',
           family: 'ipv6',
           resourceId: lb.arn,
-          resourceName: `${lb.type === 'application' ? 'ALB' : 'NLB'} ${lb.name}`,
+          resourceName: `${lbLabel(lb)} ${lb.name}`,
           vpcId: lb.vpcId,
           publicIps: [...new Set(addresses)],
           protocol: proto,

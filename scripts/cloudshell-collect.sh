@@ -151,6 +151,17 @@ for tg in $(jq -r '.TargetGroups[]?.TargetGroupArn' "${WORK}/tgs.json"); do
   fi
 done
 
+# Classic Load Balancers (Elastic Load Balancing v1), and the health of their instances.
+call "${WORK}/clbs.json" elb describe-load-balancers
+echo '{}' > "${WORK}/clbhealth.json"
+for name in $(jq -r '.LoadBalancerDescriptions[]? | select((.Instances // []) | length > 0) | .LoadBalancerName' "${WORK}/clbs.json"); do
+  h="${WORK}/clbh-$(echo "${name}" | md5sum | cut -c1-12).json"
+  call "${h}" elb describe-instance-health --load-balancer-name "${name}"
+  if jq -e 'has("InstanceStates")' "${h}" >/dev/null; then
+    jq --arg id "${name}" --slurpfile r "${h}" '. + {($id): ($r[0].InstanceStates | map({InstanceId, State}))}' "${WORK}/clbhealth.json" > "${WORK}/tmp.json" && mv "${WORK}/tmp.json" "${WORK}/clbhealth.json"
+  fi
+done
+
 # AWS Network Firewall: each firewall, its policy, and the policy's own rule
 # groups (AWS managed groups do not publish their rules).
 echo '[]' > "${WORK}/nfw.json"
@@ -199,6 +210,7 @@ jq -n \
   --slurpfile lbs "${WORK}/lbs.json" --slurpfile listeners "${WORK}/listeners.json" \
   --slurpfile rules "${WORK}/rules.json" --slurpfile tgs "${WORK}/tgs.json" \
   --slurpfile health "${WORK}/health.json" --slurpfile tgattrs "${WORK}/tgattrs.json" \
+  --slurpfile clbs "${WORK}/clbs.json" --slurpfile clbhealth "${WORK}/clbhealth.json" \
   --slurpfile nfw "${WORK}/nfw.json" --slurpfile nfwpol "${WORK}/nfwpol.json" --slurpfile nfwrg "${WORK}/nfwrg.json" \
   --slurpfile errors <(jq -s '.' "${ERRORS}") \
   '{
@@ -244,7 +256,8 @@ jq -n \
       TargetHealth: $health[0],
       TargetGroupAttributes: $tgattrs[0]
     }
-  } + (if ($nfw[0] | length) > 0 then {networkFirewall: {Firewalls: $nfw[0], FirewallPolicies: $nfwpol[0], RuleGroups: $nfwrg[0]}} else {} end)
+  } + (if ($clbs[0].LoadBalancerDescriptions // [] | length) > 0 then {elb: {LoadBalancerDescriptions: $clbs[0].LoadBalancerDescriptions, InstanceHealth: $clbhealth[0]}} else {} end)
+    + (if ($nfw[0] | length) > 0 then {networkFirewall: {Firewalls: $nfw[0], FirewallPolicies: $nfwpol[0], RuleGroups: $nfwrg[0]}} else {} end)
     + (if ($errors[0] | length) > 0 then {errors: $errors[0]} else {} end)' > "${OUT}"
 
 n_err="$(wc -l < "${ERRORS}" | tr -d ' ')"

@@ -302,8 +302,9 @@ export const serviceName = (f: ExposureFinding) =>
 /** Risk reasons, capped so an all-ports finding stays readable. */
 export const riskList = (f: ExposureFinding, max = 4) => (f.reasons.length > max ? [...f.reasons.slice(0, max), `and ${f.reasons.length - max} more`] : f.reasons);
 export const riskText = (f: ExposureFinding) => riskList(f).join('; ');
-export const kind = (f: ExposureFinding) => (f.kind === 'load-balancer' ? (f.resourceName.startsWith('NLB') ? 'Network Load Balancer' : 'Application Load Balancer') : 'EC2 network interface');
-export const shortKind = (f: ExposureFinding) => (f.kind === 'load-balancer' ? (f.resourceName.startsWith('NLB') ? 'NLB' : 'ALB') : 'ENI');
+const LB_KINDS: Record<string, string> = { NLB: 'Network Load Balancer', CLB: 'Classic Load Balancer', ALB: 'Application Load Balancer' };
+export const shortKind = (f: ExposureFinding) => (f.kind === 'load-balancer' ? (f.resourceName.match(/^(NLB|CLB|ALB) /)?.[1] ?? 'ALB') : 'ENI');
+export const kind = (f: ExposureFinding) => (f.kind === 'load-balancer' ? LB_KINDS[shortKind(f)]! : 'EC2 network interface');
 /** Every internet address, IPv4 (0.0.0.0/0) or IPv6 (::/0). */
 export const isWorld = (f: ExposureFinding) => /^(0\.0\.0\.0\/0|::\/0) \(/.test(f.sourceRanges[0] ?? '');
 export const openTo = (f: ExposureFinding) => (isWorld(f) ? (f.family === 'ipv6' ? '::/0' : '0.0.0.0/0') : f.sources.join(', '));

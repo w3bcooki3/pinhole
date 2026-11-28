@@ -13,7 +13,7 @@
 import { SNAPSHOT_SCHEMA_VERSION } from '@pinhole/engine';
 import type { Snapshot } from '@pinhole/engine';
 
-export type Service = 'ec2' | 'elbv2' | 'network-firewall' | 'sts';
+export type Service = 'ec2' | 'elbv2' | 'elb' | 'network-firewall' | 'sts';
 export type Send = (service: Service, operation: string, input: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
 export const READ_ONLY_OPERATION = /^(Describe|Get|List|Search)[A-Z]/;
@@ -41,17 +41,18 @@ class Collector {
     return this.send(service, op, input);
   }
 
-  /** Follows NextToken (EC2) or NextMarker/Marker (ELBv2) until exhausted. */
+  /** Follows NextToken (EC2) or NextMarker/Marker (Elastic Load Balancing) until exhausted. */
   async all(service: Service, op: string, key: string, input: Record<string, unknown> = {}): Promise<Json[] | undefined> {
     this.progress(`${service}:${op}`);
     const out: Json[] = [];
     let token: string | undefined;
     try {
       do {
-        const page = token === undefined ? input : service === 'elbv2' ? { ...input, Marker: token } : { ...input, NextToken: token };
+        const marker = service === 'elbv2' || service === 'elb';
+        const page = token === undefined ? input : marker ? { ...input, Marker: token } : { ...input, NextToken: token };
         const res = await this.call(service, op, page);
         out.push(...((res[key] as Json[] | undefined) ?? []));
-        token = (service === 'elbv2' ? res.NextMarker : res.NextToken) as string | undefined;
+        token = (marker ? res.NextMarker : res.NextToken) as string | undefined;
       } while (token);
       return out;
     } catch (e) {
@@ -209,6 +210,19 @@ export async function collectSnapshot(send: Send, opts: CollectOptions): Promise
   elbv2.TargetHealth = health;
   elbv2.TargetGroupAttributes = attrs;
 
+  // Classic Load Balancers (Elastic Load Balancing v1): old, often forgotten, often internet-facing.
+  // Each one's listeners and registered instances are in the description; health is a separate call.
+  const elb: NonNullable<Snapshot['elb']> = {};
+  const classic = await c.all('elb', 'DescribeLoadBalancers', 'LoadBalancerDescriptions');
+  set(elb, 'LoadBalancerDescriptions', classic);
+  const classicHealth: Record<string, Json[]> = {};
+  for (const lb of classic ?? []) {
+    if (!lb.LoadBalancerName || !(lb.Instances ?? []).length) continue;
+    const h = await c.one('elb', 'DescribeInstanceHealth', { LoadBalancerName: lb.LoadBalancerName });
+    if (h) classicHealth[lb.LoadBalancerName] = (h.InstanceStates ?? []).map((x: Json) => ({ InstanceId: x.InstanceId, State: x.State }));
+  }
+  if (classic) elb.InstanceHealth = classicHealth;
+
   // AWS Network Firewall: each firewall, its policy, and the policy's rule groups.
   // AWS managed rule groups are not described: their rules are not published.
   const networkFirewall: NonNullable<Snapshot['networkFirewall']> = {};
@@ -244,6 +258,7 @@ export async function collectSnapshot(send: Send, opts: CollectOptions): Promise
     region: opts.region,
     ec2,
     elbv2,
+    ...(elb.LoadBalancerDescriptions?.length ? { elb } : {}),
     ...(networkFirewall.Firewalls ? { networkFirewall } : {}),
     ...(c.errors.length ? { errors: c.errors } : {}),
   };

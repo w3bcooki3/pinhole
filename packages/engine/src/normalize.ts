@@ -516,6 +516,7 @@ export function normalize(input: unknown): NetworkModel {
       ...(type === 'network' && lb.EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic ? { privateLinkRules: lb.EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic !== 'off' } : {}),
     });
   }
+  normalizeClassicLoadBalancers(snap, model);
   const rulesByListener = new Map<string, string[]>();
   for (const r of elb.Rules ?? []) {
     if (!r.ListenerArn) continue;
@@ -550,4 +551,59 @@ export function normalize(input: unknown): NetworkModel {
   }
 
   return model;
+}
+
+/**
+ * Classic Load Balancers. Each one becomes a load balancer of type "classic" so the same analysis
+ * applies: the front leg is the node interfaces (description "ELB <name>") and their security
+ * groups; behind it, every listener forwards from the nodes to the registered instances on the
+ * listener's instance port, like an Application Load Balancer (the client's address is not kept).
+ * Load balancers outside a VPC (EC2-Classic, retired in 2022) are left out.
+ */
+function normalizeClassicLoadBalancers(snap: Snapshot, model: NetworkModel): void {
+  const elb = snap.elb ?? {};
+  const account = snap.accountId ?? '';
+  const region = snap.region ?? '';
+  for (const lb of elb.LoadBalancerDescriptions ?? []) {
+    if (!lb.VPCId) continue;
+    const arn = `arn:aws:elasticloadbalancing:${region}:${account}:loadbalancer/${lb.LoadBalancerName}`;
+    const nodeEnis = [...model.enis.values()].filter((e) => e.description === `ELB ${lb.LoadBalancerName}`);
+    model.loadBalancers.set(arn, {
+      arn,
+      name: lb.LoadBalancerName,
+      type: 'classic',
+      scheme: lb.Scheme === 'internal' ? 'internal' : 'internet-facing',
+      vpcId: lb.VPCId,
+      subnetIds: lb.Subnets ?? [],
+      securityGroupIds: lb.SecurityGroups ?? [],
+      nodeIps: nodeEnis.flatMap((e) => e.privateIps.slice(0, 1)),
+      nodeEniIds: nodeEnis.map((e) => e.id),
+      ipAddressType: 'ipv4', // Classic Load Balancers in a VPC take IPv4 clients only
+    });
+    const health = new Map<string, string>();
+    const states = elb.InstanceHealth && Object.hasOwn(elb.InstanceHealth, lb.LoadBalancerName) ? elb.InstanceHealth[lb.LoadBalancerName] : undefined;
+    for (const h of states ?? []) if (h.InstanceId && h.State) health.set(h.InstanceId, h.State === 'InService' ? 'healthy' : h.State === 'OutOfService' ? 'unhealthy' : 'unavailable');
+    const check = /^[A-Za-z]+:(\d+)/.exec(lb.HealthCheck?.Target ?? '')?.[1];
+    for (const d of lb.ListenerDescriptions ?? []) {
+      const l = d.Listener;
+      if (!l?.LoadBalancerPort) continue;
+      const instancePort = l.InstancePort ?? l.LoadBalancerPort;
+      const tgArn = `${arn}/instances/${instancePort}`;
+      if (!model.targetGroups.has(tgArn)) {
+        model.targetGroups.set(tgArn, {
+          arn: tgArn,
+          name: `${lb.LoadBalancerName} instances on ${instancePort}`,
+          protocol: (l.InstanceProtocol ?? l.Protocol ?? 'TCP').toUpperCase(),
+          port: instancePort,
+          targetType: 'instance',
+          vpcId: lb.VPCId,
+          ...(check ? { healthCheckPort: Number(check) === instancePort ? 'traffic-port' : check } : {}),
+          targets: (lb.Instances ?? [])
+            .filter((i) => i.InstanceId)
+            .map((i) => ({ id: i.InstanceId!, ...(health.has(i.InstanceId!) ? { state: health.get(i.InstanceId!)! } : {}) })),
+        });
+      }
+      model.listeners.push({ arn: `${arn}/listener/${l.LoadBalancerPort}`, loadBalancerArn: arn, port: l.LoadBalancerPort, protocol: (l.Protocol ?? 'TCP').toUpperCase(), targetGroupArns: [tgArn] });
+    }
+  }
 }
