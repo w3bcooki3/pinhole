@@ -240,6 +240,21 @@ pinhole whatif snapshot.json --revoke sgr-0123 --remove-nacl acl-0abc#ingress#12
 pinhole whatif snapshot.json --changes proposed.json
 ```
 
+`proposed.json` is a JSON array of changes. The web app's simulator exports one, or write it by hand:
+
+```json
+[
+  { "kind": "revoke-sg-rule", "ruleId": "sgr-0123" },
+  { "kind": "edit-sg-rule", "ruleId": "sgr-0456", "cidr": "10.0.0.0/16" },
+  { "kind": "remove-nacl-entry", "naclId": "acl-0abc", "egress": false, "ruleNumber": 120 }
+]
+```
+
+Other kinds: `add-sg-rule`, `add-nacl-entry`, `remove-route`, `add-route`, `remove-public-ip`, `add-public-ip`,
+`attach-sg`, `detach-sg`, `create-sg`, `associate-route-table`, `set-main-route-table`, `associate-nacl`,
+`attach-igw`, `detach-igw`, `add-listener` and `remove-listener`; their fields are in
+[`packages/engine/src/whatif.ts`](packages/engine/src/whatif.ts). An ID that is not in the snapshot is refused.
+
 ### 4. Track changes and use it in pipelines
 
 ```sh
