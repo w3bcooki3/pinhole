@@ -7,6 +7,18 @@ All notable changes to this project are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- Load balancers behind CloudFront: when a load balancer is a CloudFront origin and its
+  security group lets other internet addresses in as well as CloudFront's origin-facing
+  prefix list, the finding says CloudFront and its web ACL (WAF) can be skipped, and is
+  at least medium. Only CloudFront's addresses: said so. A secret header CloudFront adds
+  that every forwarding rule requires counts as protection. The collector and the
+  CloudShell script read distributions with `cloudfront:ListDistributions` (one global
+  call), keeping origin header names and never their values. Fixture 20.
+- Application Load Balancer listeners that sign visitors in (`authenticate-oidc`,
+  `authenticate-cognito`) before forwarding are one step less severe and name the
+  identity provider; rules that forward without signing in are counted and keep the
+  severity. A listener that only redirects or answers itself is information only.
+  `pinhole drift` shows a listener that gained or lost its sign-in.
 - API Gateway APIs and Lambda function URLs are analysed: doors into the account that
   no security group guards. Every exposure report now has a section on them (text,
   Markdown, JSON and SARIF, rule `pinhole/endpoint`), and the console a page, *APIs

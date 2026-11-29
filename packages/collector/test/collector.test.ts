@@ -32,7 +32,7 @@ const findingKeys = (s: unknown) =>
     .sort();
 
 describe('collectSnapshot', () => {
-  for (const name of ['04-blackhole-routes', '07-alb-private-targets', '08-nlb-client-ip-preservation', '12-network-firewall', '13-inspection-vpc', '15-hybrid', '16-privatelink', '17-savings', '18-classic-load-balancer', '19-api-gateway-and-function-urls']) {
+  for (const name of ['04-blackhole-routes', '07-alb-private-targets', '08-nlb-client-ip-preservation', '12-network-firewall', '13-inspection-vpc', '15-hybrid', '16-privatelink', '17-savings', '18-classic-load-balancer', '19-api-gateway-and-function-urls', '20-cloudfront-origin']) {
     it(`reproduces fixture ${name} through paginated API calls`, async () => {
       const original = fixture(name);
       const { send, calls } = fakeSend(original);
@@ -49,6 +49,17 @@ describe('collectSnapshot', () => {
       expect([...a.tgwRouteTables.values()].map((t) => t.routes.length)).toEqual([...b.tgwRouteTables.values()].map((t) => t.routes.length));
     });
   }
+
+  it('reads CloudFront distributions (one global call, paginated): origins and header names, never header values', async () => {
+    const original = fixture('20-cloudfront-origin');
+    const { send, calls } = fakeSend(original);
+    const snap = await collectSnapshot(send, { region: 'eu-west-1' });
+    const cf = (x: unknown) => analyzeExposure(normalize(x)).findings.filter((f) => f.cloudFront).map((f) => `${f.ports.from} ${f.severity} ${f.cloudFront!.bypass}`).sort();
+    expect(cf(snap)).toEqual(['443 low false', '8443 high true']);
+    expect(cf(snap)).toEqual(cf(original));
+    expect(calls).toContain('cloudfront:ListDistributions');
+    expect(JSON.stringify(snap)).not.toMatch(/origin-secret-value|HeaderValue/);
+  });
 
   it('reads APIs and function URLs: who may call, where the routes lead; never environment variables or stage variables', async () => {
     const original = fixture('19-api-gateway-and-function-urls');
@@ -142,7 +153,7 @@ describe('collectSnapshot', () => {
 describe('IAM policy', () => {
   const policy = JSON.parse(readFileSync(join(repo, 'docs/iam-policy.json'), 'utf8'));
   const actions: string[] = policy.Statement.flatMap((s: { Action: string[] }) => s.Action);
-  const prefix = { ec2: 'ec2', elbv2: 'elasticloadbalancing', elb: 'elasticloadbalancing', 'network-firewall': 'network-firewall', apigateway: 'apigateway', apigatewayv2: 'apigateway', lambda: 'lambda', sts: 'sts' } as const;
+  const prefix = { ec2: 'ec2', elbv2: 'elasticloadbalancing', elb: 'elasticloadbalancing', 'network-firewall': 'network-firewall', apigateway: 'apigateway', apigatewayv2: 'apigateway', lambda: 'lambda', cloudfront: 'cloudfront', sts: 'sts' } as const;
   // API Gateway has one IAM action per HTTP verb: every read is apigateway:GET, limited by resource to the paths the collector reads.
   const actionOf = (o: { service: keyof typeof prefix; operation: string }) => (o.service === 'apigateway' || o.service === 'apigatewayv2' ? 'apigateway:GET' : `${prefix[o.service]}:${o.operation}`);
 
@@ -194,7 +205,7 @@ describe('scripts/cloudshell-collect.sh', () => {
     return { snap: JSON.parse(readFileSync(out, 'utf8')) as Snapshot, calls: readFileSync(log, 'utf8').trim().split('\n') };
   }
 
-  for (const name of ['04-blackhole-routes', '07-alb-private-targets', '08-nlb-client-ip-preservation', '12-network-firewall', '13-inspection-vpc', '16-privatelink', '17-savings', '18-classic-load-balancer', '19-api-gateway-and-function-urls']) {
+  for (const name of ['04-blackhole-routes', '07-alb-private-targets', '08-nlb-client-ip-preservation', '12-network-firewall', '13-inspection-vpc', '16-privatelink', '17-savings', '18-classic-load-balancer', '19-api-gateway-and-function-urls', '20-cloudfront-origin']) {
     it.skipIf(!hasJq)(`builds an equivalent snapshot for ${name}`, () => {
       const { snap, calls } = runScript(name);
       expect(snap.source).toBe('aws-cli');
@@ -203,6 +214,13 @@ describe('scripts/cloudshell-collect.sh', () => {
       for (const c of calls) expect(c.split(':')[1]).toMatch(READ_ONLY_OPERATION);
     });
   }
+
+  it.skipIf(!hasJq)('reads CloudFront with the script, keeping origin header names and never their values', () => {
+    const { snap, calls } = runScript('20-cloudfront-origin');
+    expect(calls).toContain('cloudfront:ListDistributions');
+    expect(snap.cloudfront?.Distributions?.[0]?.Id).toBe('E1SHOP');
+    expect(JSON.stringify(snap)).not.toMatch(/origin-secret-value|HeaderValue/);
+  });
 
   it.skipIf(!hasJq)('reads APIs and function URLs with the script, keeping environment and stage variables out', () => {
     const { snap, calls } = runScript('19-api-gateway-and-function-urls');

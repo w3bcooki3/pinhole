@@ -10,7 +10,7 @@
 import { analyzeBlastRadius } from './blast.js';
 import { analyzeExposure } from './exposure.js';
 import { hasPorts, protocolName } from './packet.js';
-import type { EndpointRoute, ManagedEndpoint, NetworkModel, NaclEntry, Route } from './types.js';
+import type { EndpointRoute, Listener, ManagedEndpoint, NetworkModel, NaclEntry, Route } from './types.js';
 import { diffExposure, ruleText } from './whatif.js';
 import type { ExposureDiff } from './whatif.js';
 
@@ -123,7 +123,8 @@ function configChanges(a: NetworkModel, b: NetworkModel): ConfigChange[] {
   compare(out, 'load balancer', a.loadBalancers, b.loadBalancers, (l) => `${l.type} ${l.scheme}`, (l) => l.name, (k) => b.loadBalancers.get(k)?.name ?? a.loadBalancers.get(k)?.name ?? k);
   const lbName = (arn: string) => b.loadBalancers.get(arn)?.name ?? a.loadBalancers.get(arn)?.name ?? arn;
   const listeners = (m: NetworkModel) => new Map(m.listeners.map((l) => [`${lbName(l.loadBalancerArn)} :${l.port}`, l]));
-  compare(out, 'listener', listeners(a), listeners(b), (l) => `${l.protocol}:${l.port}`, (l) => lbName(l.loadBalancerArn));
+  const gate = (l: Listener) => l.forwardsNothing ? `, ${l.forwardsNothing} only` : l.signIn ? `, ${l.signIn.kind} sign-in at ${l.signIn.by}${l.signIn.skipped ? ` (${l.signIn.skipped} rule${l.signIn.skipped === 1 ? '' : 's'} without)` : ''}` : '';
+  compare(out, 'listener', listeners(a), listeners(b), (l) => `${l.protocol}:${l.port}${gate(l)}`, (l) => lbName(l.loadBalancerArn));
 
   // API Gateway routes and Lambda function URLs: who may call each route, and the switches and policy that decide it.
   type R = { ep: ManagedEndpoint; r: EndpointRoute };

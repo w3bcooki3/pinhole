@@ -5,6 +5,7 @@
       "Sid": "PinholeReadOnlyNetworkDescribe",
       "Effect": "Allow",
       "Action": [
+        "cloudfront:ListDistributions",
         "ec2:DescribeAddresses",
         "ec2:DescribeEgressOnlyInternetGateways",
         "ec2:DescribeInstances",

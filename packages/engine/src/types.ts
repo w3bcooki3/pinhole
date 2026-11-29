@@ -327,6 +327,21 @@ export interface LoadBalancer {
   ipAddressType?: 'ipv4' | 'dualstack' | 'dualstack-without-public-ipv4';
   /** Network Load Balancers: false when inbound rules are not applied to PrivateLink traffic ("off"). On by default. */
   privateLinkRules?: boolean;
+  /** Its public DNS name, lower case. */
+  dnsName?: string;
+}
+
+/** A CloudFront distribution and the load balancers it fetches from. */
+export interface Distribution {
+  id: string;
+  domain: string;
+  enabled: boolean;
+  /** A web ACL (AWS WAF) filters requests that come through CloudFront. */
+  waf: boolean;
+  /** Load balancer ARNs that are origins of this distribution (by DNS name). */
+  lbOrigins: string[];
+  /** For each of those load balancers, the names of the headers CloudFront adds to its requests (lower case). */
+  originHeaders: Record<string, string[]>;
 }
 
 export interface Listener {
@@ -335,6 +350,16 @@ export interface Listener {
   port: number;
   protocol: string;
   targetGroupArns: string[];
+  /**
+   * Application Load Balancers: the listener signs visitors in (authenticate-oidc or authenticate-cognito) before it
+   * forwards. `skipped` counts the ways in that forward without signing in (rules without the action); 0 means every
+   * request that reaches a target has signed in first.
+   */
+  signIn?: { kind: 'OIDC' | 'Cognito'; by: string; skipped: number };
+  /** The listener forwards to no target at all: it only redirects (HTTP to HTTPS) or answers itself. */
+  forwardsNothing?: 'redirect' | 'fixed-response';
+  /** Header names that every way in to a target requires (rules with an http-header condition; the default does not forward). */
+  requiredHeaders?: string[];
 }
 
 export interface TargetGroup {
@@ -573,6 +598,8 @@ export interface NetworkModel {
   firewallRuleGroups: Map<string, FirewallRuleGroup>;
   /** API Gateway APIs and Lambda function URLs; absent when the snapshot has none of them. */
   endpoints?: ManagedEndpoint[];
+  /** CloudFront distributions with a load balancer of this snapshot as an origin. */
+  distributions?: Distribution[];
   vpcLinks?: Map<string, VpcLink>;
   /** Raw route-table entries the normaliser could not interpret, etc. */
   warnings: Warning[];

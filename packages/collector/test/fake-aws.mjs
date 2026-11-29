@@ -90,6 +90,14 @@ export function respond(snap, service, op, input, pageSize = 1) {
     case 'apigatewayv2:GetStages': return page('Items', v2.find((a) => a.ApiId === input.ApiId)?.Stages);
     case 'apigatewayv2:GetVpcLinks': return page('Items', snap.apigatewayv2?.VpcLinks);
     // Lambda. Real function configurations carry environment variables, which often hold secrets: the collector must drop them.
+    case 'cloudfront:ListDistributions': {
+      // Real answers carry each origin header's value, which is often a shared secret: the collectors keep names only.
+      const all = (snap.cloudfront?.Distributions ?? []).map((d) => ({ ...d, Status: 'Deployed', Origins: { Quantity: (d.Origins?.Items ?? []).length, Items: (d.Origins?.Items ?? []).map((o) => ({ ...o, OriginPath: '', CustomHeaders: { Quantity: (o.CustomHeaders?.Items ?? []).length, Items: (o.CustomHeaders?.Items ?? []).map((h) => ({ ...h, HeaderValue: 'origin-secret-value' })) } })) } }));
+      const start = Number(input.Marker ?? 0);
+      const items = all.slice(start, start + pageSize);
+      const next = start + pageSize < all.length ? String(start + pageSize) : undefined;
+      return { DistributionList: { Quantity: items.length, Items: items, IsTruncated: !!next, ...(next ? { NextMarker: next } : {}) } };
+    }
     case 'lambda:ListFunctions': return page('Functions', (fn.Functions ?? []).map((f) => ({ ...f, Runtime: 'nodejs22.x', Environment: { Variables: { DB_PASSWORD: 'secret-env-value' } } })));
     case 'lambda:ListFunctionUrlConfigs': return page('FunctionUrlConfigs', (fn.FunctionUrlConfigs ?? []).filter((u) => u.FunctionArn.endsWith(`:${input.FunctionName}`)).map((u) => ({ ...u, CreationTime: '2026-01-01T00:00:00Z' })));
     case 'lambda:GetPolicy': {

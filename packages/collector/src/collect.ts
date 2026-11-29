@@ -13,7 +13,7 @@
 import { SNAPSHOT_SCHEMA_VERSION } from '@pinhole/engine';
 import type { Snapshot } from '@pinhole/engine';
 
-export type Service = 'ec2' | 'elbv2' | 'elb' | 'network-firewall' | 'apigateway' | 'apigatewayv2' | 'lambda' | 'sts';
+export type Service = 'ec2' | 'elbv2' | 'elb' | 'network-firewall' | 'apigateway' | 'apigatewayv2' | 'lambda' | 'cloudfront' | 'sts';
 export type Send = (service: Service, operation: string, input: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
 export const READ_ONLY_OPERATION = /^(Describe|Get|List|Search)[A-Z]/;
@@ -330,6 +330,30 @@ export async function collectSnapshot(send: Send, opts: CollectOptions): Promise
     if (urls.length && policiesKnown) lambda.Policies = policies;
   }
 
+  // CloudFront is global: every distribution of the account, kept only for where it fetches from. The headers it
+  // adds to origin requests are kept by name only: their values are often a shared secret.
+  const distributions: Json[] = [];
+  let marker: string | undefined;
+  let cfOk = true;
+  do {
+    const r = await c.one('cloudfront', 'ListDistributions', marker ? { Marker: marker } : {});
+    if (!r) { cfOk = false; break; }
+    const list = r.DistributionList ?? {};
+    for (const d of list.Items ?? []) {
+      distributions.push({
+        Id: d.Id, ARN: d.ARN, DomainName: d.DomainName, Enabled: d.Enabled, ...(d.WebACLId ? { WebACLId: d.WebACLId } : {}),
+        Origins: { Items: (d.Origins?.Items ?? []).map((o: Json) => ({
+          Id: o.Id, DomainName: o.DomainName,
+          ...(o.CustomOriginConfig ? { CustomOriginConfig: { OriginProtocolPolicy: o.CustomOriginConfig.OriginProtocolPolicy, HTTPPort: o.CustomOriginConfig.HTTPPort, HTTPSPort: o.CustomOriginConfig.HTTPSPort } } : {}),
+          ...(o.VpcOriginConfig?.VpcOriginId ? { VpcOriginConfig: { VpcOriginId: o.VpcOriginConfig.VpcOriginId } } : {}),
+          ...(o.CustomHeaders?.Items?.length ? { CustomHeaders: { Items: o.CustomHeaders.Items.map((h: Json) => ({ HeaderName: h.HeaderName })) } } : {}),
+        })) },
+      });
+    }
+    const next = list.IsTruncated ? list.NextMarker : undefined;
+    marker = next && next !== marker ? next : undefined;
+  } while (marker);
+
   const snapshot: Snapshot = {
     schemaVersion: SNAPSHOT_SCHEMA_VERSION,
     source: 'aws-sdk',
@@ -344,6 +368,7 @@ export async function collectSnapshot(send: Send, opts: CollectOptions): Promise
     ...(apigateway.RestApis?.length ? { apigateway } : {}),
     ...(apigatewayv2.Apis?.length ? { apigatewayv2 } : {}),
     ...(lambda.FunctionUrlConfigs?.length ? { lambda } : {}),
+    ...(cfOk && distributions.length ? { cloudfront: { Distributions: distributions } } : {}),
     ...(c.errors.length ? { errors: c.errors } : {}),
   };
   return clean(snapshot);

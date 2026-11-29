@@ -1,0 +1,77 @@
+{
+  "description": "The ALB from 07 behind a CloudFront distribution with a web ACL. Its security group takes 443 from CloudFront's origin-facing prefix list only, as AWS recommends, but 8443 from anywhere: on 8443 CloudFront and its WAF can be skipped.",
+  "docs": [
+    "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/LocationsOfEdgeServers.html#managed-prefix-list",
+    "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/restrict-access-to-load-balancer.html"
+  ],
+  "exposure": {
+    "exposed": [
+      {
+        "resource": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/web/0123456789abcdef",
+        "protocol": "tcp",
+        "port": 443,
+        "returnPath": "all",
+        "severity": "low",
+        "cloudFront": "cloudfront-only",
+        "sources": [
+          "13.32.0.0/15",
+          "52.84.0.0/15",
+          "130.176.0.0/17"
+        ]
+      },
+      {
+        "resource": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/web/0123456789abcdef",
+        "protocol": "tcp",
+        "port": 8443,
+        "returnPath": "all",
+        "severity": "high",
+        "cloudFront": "bypass"
+      }
+    ],
+    "notExposed": [
+      {
+        "resource": "eni-app1",
+        "protocol": "tcp",
+        "port": 8080
+      },
+      {
+        "resource": "eni-alb-a",
+        "protocol": "tcp",
+        "port": 443
+      }
+    ],
+    "exactResources": [
+      "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/web/0123456789abcdef"
+    ],
+    "lbTargets": [
+      {
+        "lb": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/web/0123456789abcdef",
+        "listenerPort": 443,
+        "target": "i-app1",
+        "port": 8080,
+        "verdict": "reachable"
+      },
+      {
+        "lb": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/web/0123456789abcdef",
+        "listenerPort": 443,
+        "target": "i-app2",
+        "port": 8080,
+        "verdict": "blocked"
+      },
+      {
+        "lb": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/web/0123456789abcdef",
+        "listenerPort": 8443,
+        "target": "i-app1",
+        "port": 8080,
+        "verdict": "reachable"
+      },
+      {
+        "lb": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/web/0123456789abcdef",
+        "listenerPort": 8443,
+        "target": "i-app2",
+        "port": 8080,
+        "verdict": "blocked"
+      }
+    ]
+  }
+}

@@ -18,12 +18,12 @@ import type { ListenerPiece6 } from './exposure6.js';
 import { DOCS } from './docs.js';
 import type { EndpointFinding } from './endpoints.js';
 import { analyzeEndpoints } from './endpoints.js';
-import { INTERNET, RangeSet, formatIpv4, parseIpv4 } from './ipv4.js';
+import { INTERNET, RangeSet, formatIpv4, parseCidr, parseIpv4 } from './ipv4.js';
 import { hasPorts, protocolName } from './packet.js';
 import type { EphemeralProfile, PathResult, ReturnCoverage, ReturnProfileResult } from './path.js';
 import { CLIENT_PROFILES, ELB_PROFILES, evaluateClientPreservedTarget, evaluatePath } from './path.js';
 import type { RiskAssessment, Severity } from './risk.js';
-import { assessPorts, compareSeverity } from './risk.js';
+import { assessPorts, compareSeverity, SEVERITY_ORDER } from './risk.js';
 import { detectOutOfScope } from './scope.js';
 import { inspectionBoundaries } from './firewall.js';
 import { attachedIgw, displayName, eniByPrivateIp, isElbNode, naclForSubnet, routeTableForSubnet } from './topology.js';
@@ -75,6 +75,8 @@ export interface ExposureFinding {
   caveats?: string[];
   /** For load balancers: what is reachable behind this listener. */
   listener?: { arn: string; port: number; protocol: string };
+  /** A load balancer that is a CloudFront origin: through which distributions, and whether it can be reached without them. */
+  cloudFront?: { distributions: string[]; bypass: boolean; waf: boolean };
   targets?: LbTargetResult[];
 }
 
@@ -462,6 +464,7 @@ function analyseLoadBalancer(model: NetworkModel, lb: LoadBalancer, counter: { c
         });
         f.listener = { arn: l.arn, port: l.port, protocol: l.protocol };
         f.targets = evaluateTargets(model, lb, l.port, protocol, clientSample, l.targetGroupArns);
+        applyListenerGate(f, l);
         if (reached.length < nodes.length) f.reasons.push(`reachable through ${reached.length} of ${nodes.length} load balancer nodes`);
         f.trace = [{ stage: 'scope', decision: 'info', resourceId: lb.arn, detail: `${lb.scheme} ${lb.type} load balancer ${lb.name}, listener ${l.protocol}:${l.port}${lb.type === 'classic' ? ' (Classic Load Balancer: forwards from its nodes, the client address is not kept)' : ''}`, docUrl }, ...f.trace];
         findings.push(f);
@@ -469,6 +472,68 @@ function analyseLoadBalancer(model: NetworkModel, lb: LoadBalancer, counter: { c
     }
   }
   return findings;
+}
+
+/** AWS's managed list of the addresses CloudFront connects to origins from. */
+export const CLOUDFRONT_ORIGIN_FACING = 'com.amazonaws.global.cloudfront.origin-facing';
+
+/**
+ * A load balancer behind CloudFront should take connections from CloudFront only
+ * (https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/LocationsOfEdgeServers.html#managed-prefix-list).
+ * When other internet addresses can reach it too, anyone can skip CloudFront and the web ACL (WAF), caching and
+ * geographic rules it applies: that is at least medium. When only CloudFront's addresses can, it is said so.
+ */
+export function applyCloudFront(model: NetworkModel, findings: ExposureFinding[]): void {
+  if (!model.distributions?.length) return;
+  const cf = [...model.prefixLists.values()].find((p) => p.name === CLOUDFRONT_ORIGIN_FACING && p.entriesKnown)?.entries;
+  const inside = (text: string) => {
+    if (!cf) return false;
+    try {
+      const r = parseCidr(text);
+      return cf.some((c) => c.start <= r.start && r.end <= c.end);
+    } catch {
+      return false; // "0.0.0.0/0 (every internet address)" and the like
+    }
+  };
+  for (const f of findings) {
+    if (f.kind !== 'load-balancer') continue;
+    const ds = model.distributions.filter((d) => d.enabled && d.lbOrigins.includes(f.resourceId));
+    if (!ds.length) continue;
+    const via = ds.map((d) => d.domain).join(', '), waf = ds.some((d) => d.waf);
+    const open = f.family === 'ipv6' || f.sourceRanges.some((s) => !inside(s));
+    const l = f.listener ? model.listeners.find((x) => x.arn === f.listener!.arn) : undefined;
+    const secret = l?.requiredHeaders?.find((h) => ds.some((d) => (d.originHeaders[f.resourceId] ?? []).includes(h)));
+    const bypass = open && !secret;
+    f.cloudFront = { distributions: ds.map((d) => d.id), bypass, waf };
+    if (open && secret) {
+      f.reasons.push(`a CloudFront origin (${via}): other internet addresses can connect, but every rule that forwards requires the ${secret} header CloudFront adds, so a direct request reaches no target`);
+    } else if (bypass) {
+      if (compareSeverity(f.severity, 'medium') > 0) f.severity = 'medium';
+      f.reasons.unshift(`a CloudFront origin (${via}) that other internet addresses can reach directly: CloudFront${waf ? ' and its web ACL (WAF)' : ''} can be skipped`);
+    } else {
+      f.reasons.push(`only CloudFront can connect (its origin-facing prefix list); visitors come through ${via}`);
+    }
+  }
+}
+
+/**
+ * A listener that signs visitors in before it forwards is still reachable, but only the sign-in page is open to
+ * everyone: one step less severe. A listener that only redirects (HTTP to HTTPS) or answers itself reaches no target.
+ */
+export function applyListenerGate(f: ExposureFinding, l: Listener): void {
+  if (l.forwardsNothing) {
+    f.severity = 'info';
+    f.reasons.push(l.forwardsNothing === 'redirect' ? 'only redirects (to HTTPS, or elsewhere): no target is reached' : 'answers itself or redirects: no target is reached');
+    return;
+  }
+  if (!l.signIn) return;
+  const who = `${l.signIn.kind} sign-in at ${l.signIn.by}`;
+  if (l.signIn.skipped === 0) {
+    f.severity = SEVERITY_ORDER[Math.min(SEVERITY_ORDER.length - 1, SEVERITY_ORDER.indexOf(f.severity) + 1)]!;
+    f.reasons.push(`every request must pass ${who} before it reaches a target`);
+  } else {
+    f.reasons.push(`${who} on part of the listener, but ${l.signIn.skipped} rule${l.signIn.skipped === 1 ? '' : 's'} forward${l.signIn.skipped === 1 ? 's' : ''} without it`);
+  }
 }
 
 /**
@@ -519,6 +584,7 @@ function analyseLoadBalancer6(model: NetworkModel, lb: LoadBalancer, nodes: Eni[
           listener: { arn: l.arn, port: l.port, protocol: l.protocol },
           targets: evaluateTargets(model, lb, l.port, protocol, undefined, l.targetGroupArns),
         };
+        applyListenerGate(f, l);
         out.push(f);
       }
     }
@@ -659,6 +725,7 @@ export function analyzeExposure(model: NetworkModel, opts: ExposureOptions = {})
   analysed += v6.analysed;
 
   const merged = mergeFindings(findings);
+  applyCloudFront(model, merged);
   merged.sort((a, b) => compareSeverity(a.severity, b.severity) || a.resourceName.localeCompare(b.resourceName) || a.protocol.localeCompare(b.protocol) || a.ports.from - b.ports.from);
   const stats = { interfacesWithPublicIp: withPublic, interfacesAnalysed: analysed, loadBalancersAnalysed: lbs, cellsEvaluated: counter.cells };
   if (!model.endpoints?.length || only) return { findings: merged, warnings, stats };

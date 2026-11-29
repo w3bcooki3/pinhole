@@ -9,14 +9,16 @@ import { normalizeFirewalls } from './firewall.js';
 import { isIpv4Cidr, parseCidr } from './ipv4.js';
 import { parseCidr6 } from './ipv6.js';
 import { normalizeProtocol } from './packet.js';
-import type { RawAction, RawIpPermission, RawRoute, Snapshot } from './snapshot.js';
+import type { RawAction, RawIpPermission, RawListenerRule, RawRoute, Snapshot } from './snapshot.js';
 import { assertSnapshot } from './snapshot.js';
 import type {
   Cidr,
+  Distribution,
   EndpointAuth,
   EndpointIntegration,
   EndpointRoute,
   Eni,
+  Listener,
   ManagedEndpoint,
   NaclEntry,
   NetworkModel,
@@ -116,6 +118,52 @@ function rulesFromPermissions(groupId: string, perms: RawIpPermission[] | undefi
     }
   });
   return out;
+}
+
+/**
+ * CloudFront distributions whose origin is a load balancer of this snapshot. An origin names a load balancer by its
+ * DNS name (dualstack. in front for dual-stack ones); only those are kept, since only their network can be judged.
+ */
+function normalizeDistributions(snap: Snapshot, model: NetworkModel): void {
+  const byDns = new Map<string, string>();
+  for (const lb of model.loadBalancers.values()) if (lb.dnsName) byDns.set(lb.dnsName, lb.arn);
+  const out: Distribution[] = [];
+  for (const d of snap.cloudfront?.Distributions ?? []) {
+    const lbs = new Set<string>(), headers: Record<string, string[]> = {};
+    for (const o of d.Origins?.Items ?? []) {
+      if (o.VpcOriginConfig) continue; // a VPC origin reaches an internal load balancer privately
+      const host = (o.DomainName ?? '').toLowerCase().replace(/\.$/, '').replace(/^dualstack\./, '');
+      const arn = byDns.get(host);
+      if (!arn) continue;
+      lbs.add(arn);
+      headers[arn] = [...new Set([...(headers[arn] ?? []), ...(o.CustomHeaders?.Items ?? []).map((h) => (h.HeaderName ?? '').toLowerCase()).filter(Boolean)])];
+    }
+    if (lbs.size) out.push({ id: d.Id, domain: d.DomainName ?? d.Id, enabled: d.Enabled !== false, waf: !!d.WebACLId, lbOrigins: [...lbs], originHeaders: headers });
+  }
+  if (out.length) model.distributions = out;
+}
+
+/**
+ * What stands between a visitor and the targets of an Application Load Balancer listener: a sign-in action before the
+ * forward (https://docs.aws.amazon.com/elasticloadbalancing/latest/application/listener-authenticate-users.html), or
+ * no forward at all (a redirect to HTTPS, a fixed response). Each way in is the default actions or one rule's actions.
+ */
+export function listenerGate(ways: RawAction[][]): Pick<Listener, 'signIn' | 'forwardsNothing'> {
+  const forwarding = ways.filter((w) => w.some((a) => a.Type === 'forward' || a.TargetGroupArn));
+  if (forwarding.length === 0) {
+    const types = new Set(ways.flat().map((a) => a.Type));
+    if (types.size === 1 && types.has('redirect')) return { forwardsNothing: 'redirect' };
+    if (types.size > 0 && [...types].every((t) => t === 'redirect' || t === 'fixed-response')) return { forwardsNothing: 'fixed-response' };
+    return {};
+  }
+  const auth = (w: RawAction[]) => w.find((a) => a.Type === 'authenticate-oidc' || a.Type === 'authenticate-cognito');
+  const signed = forwarding.map(auth).filter((a): a is RawAction => !!a);
+  if (signed.length === 0) return {};
+  const a = signed[0]!;
+  const by = a.Type === 'authenticate-oidc'
+    ? (a.AuthenticateOidcConfig?.Issuer ?? 'an OpenID Connect provider').replace(/^https?:\/\//, '').replace(/\/$/, '')
+    : (a.AuthenticateCognitoConfig?.UserPoolArn?.split('/').pop() ?? 'a Cognito user pool');
+  return { signIn: { kind: a.Type === 'authenticate-oidc' ? 'OIDC' : 'Cognito', by, skipped: forwarding.length - signed.length } };
 }
 
 function forwardTargets(actions: RawAction[] | undefined): string[] {
@@ -520,18 +568,32 @@ export function normalize(input: unknown): NetworkModel {
       nodeEniIds: nodeEnis.map((e) => e.id),
       ...(lb.IpAddressType === 'ipv4' || lb.IpAddressType === 'dualstack' || lb.IpAddressType === 'dualstack-without-public-ipv4' ? { ipAddressType: lb.IpAddressType } : {}),
       ...(type === 'network' && lb.EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic ? { privateLinkRules: lb.EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic !== 'off' } : {}),
+      ...(lb.DNSName ? { dnsName: lb.DNSName.toLowerCase().replace(/\.$/, '') } : {}),
     });
   }
   normalizeClassicLoadBalancers(snap, model);
   normalizeEndpoints(snap, model);
-  const rulesByListener = new Map<string, string[]>();
+  normalizeDistributions(snap, model);
+  const rulesByListener = new Map<string, RawListenerRule[]>();
   for (const r of elb.Rules ?? []) {
-    if (!r.ListenerArn) continue;
-    rulesByListener.set(r.ListenerArn, [...(rulesByListener.get(r.ListenerArn) ?? []), ...forwardTargets(r.Actions)]);
+    if (!r.ListenerArn || r.IsDefault) continue; // the default rule repeats the listener's default actions
+    rulesByListener.set(r.ListenerArn, [...(rulesByListener.get(r.ListenerArn) ?? []), r]);
   }
   for (const l of elb.Listeners ?? []) {
-    const tgs = new Set([...forwardTargets(l.DefaultActions), ...(rulesByListener.get(l.ListenerArn) ?? [])]);
-    model.listeners.push({ arn: l.ListenerArn, loadBalancerArn: l.LoadBalancerArn, port: l.Port ?? 0, protocol: l.Protocol ?? 'TCP', targetGroupArns: [...tgs] });
+    const rules = rulesByListener.get(l.ListenerArn) ?? [];
+    const ways = [l.DefaultActions ?? [], ...rules.map((r) => r.Actions ?? [])];
+    const tgs = new Set(ways.flatMap((w) => forwardTargets(w)));
+    const out: Listener = { arn: l.ListenerArn, loadBalancerArn: l.LoadBalancerArn, port: l.Port ?? 0, protocol: l.Protocol ?? 'TCP', targetGroupArns: [...tgs] };
+    Object.assign(out, listenerGate(ways));
+    // a header every way in to a target requires: the default does not forward, and each forwarding rule checks it
+    const fwd = (a: RawAction[]) => a.some((x) => x.Type === 'forward' || x.TargetGroupArn);
+    const forwarding = rules.filter((r) => fwd(r.Actions ?? []));
+    if (forwarding.length && !fwd(l.DefaultActions ?? [])) {
+      const names = (r: RawListenerRule) => new Set((r.Conditions ?? []).filter((c) => c.Field === 'http-header').map((c) => (c.HttpHeaderConfig?.HttpHeaderName ?? '').toLowerCase()).filter(Boolean));
+      const common = [...names(forwarding[0]!)].filter((h) => forwarding.every((r) => names(r).has(h)));
+      if (common.length) out.requiredHeaders = common;
+    }
+    model.listeners.push(out);
   }
   for (const tg of elb.TargetGroups ?? []) {
     const attrs = elb.TargetGroupAttributes && Object.hasOwn(elb.TargetGroupAttributes, tg.TargetGroupArn) ? elb.TargetGroupAttributes[tg.TargetGroupArn] : undefined;

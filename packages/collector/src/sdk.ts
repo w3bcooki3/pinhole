@@ -4,6 +4,7 @@
  * Only read-only commands are imported. Credentials come from the standard
  * provider chain, or from a named profile in ~/.aws/config when given.
  */
+import { CloudFrontClient, ListDistributionsCommand } from '@aws-sdk/client-cloudfront';
 import { NetworkFirewallClient, ListFirewallsCommand, DescribeFirewallCommand, DescribeFirewallPolicyCommand, DescribeRuleGroupCommand } from '@aws-sdk/client-network-firewall';
 import {
   EC2Client,
@@ -130,6 +131,9 @@ const COMMANDS: Record<Service, Record<string, CommandCtor>> = {
     ListFunctionUrlConfigs: ListFunctionUrlConfigsCommand,
     GetPolicy: GetPolicyCommand,
   },
+  cloudfront: {
+    ListDistributions: ListDistributionsCommand,
+  },
   sts: {
     GetCallerIdentity: GetCallerIdentityCommand,
   },
@@ -151,6 +155,8 @@ export function sdkSender(opts: { region: string; profile?: string }): Send {
     apigateway: new APIGatewayClient(config),
     apigatewayv2: new ApiGatewayV2Client(config),
     lambda: new LambdaClient(config),
+    // CloudFront is a global service, answered in us-east-1 whatever Region is being collected
+    cloudfront: new CloudFrontClient({ ...config, region: 'us-east-1' }),
     sts: new STSClient(config),
   };
   return async (service, operation, input) => {

@@ -244,6 +244,17 @@ for fn in $(jq -r '.Functions[]?.FunctionName' "${WORK}/fns.json"); do
 done
 [[ "${POLS_OK}" == "1" ]] || echo 'null' > "${WORK}/fnpols.json"
 
+# CloudFront is global: where each distribution fetches from. The headers it adds to origin requests are kept by
+# name only (their values are often a shared secret), and the raw answer is removed straight away.
+call "${WORK}/cfraw.json" cloudfront list-distributions
+jq '[.DistributionList.Items[]? | {Id, ARN, DomainName, Enabled} + (if (.WebACLId // "") != "" then {WebACLId} else {} end)
+  + {Origins: {Items: [.Origins.Items[]? | {Id, DomainName}
+    + (if .CustomOriginConfig then {CustomOriginConfig: (.CustomOriginConfig | {OriginProtocolPolicy, HTTPPort, HTTPSPort})} else {} end)
+    + (if .VpcOriginConfig.VpcOriginId then {VpcOriginConfig: {VpcOriginId: .VpcOriginConfig.VpcOriginId}} else {} end)
+    + (if ((.CustomHeaders.Items // []) | length) > 0 then {CustomHeaders: {Items: [.CustomHeaders.Items[] | {HeaderName}]}} else {} end)]}}]' \
+  "${WORK}/cfraw.json" > "${WORK}/cf.json"
+rm -f "${WORK}/cfraw.json"
+
 OUT="${2:-pinhole-snapshot-${ACCOUNT}-${REGION}.json}"
 
 # Assemble. Keys mirror the API response fields; see packages/engine/src/snapshot.ts.
@@ -269,6 +280,7 @@ jq -n \
   --slurpfile restapis "${WORK}/restapis.json" --slurpfile vpclinks1 "${WORK}/vpclinks1.json" \
   --slurpfile httpapis "${WORK}/httpapis.json" --slurpfile vpclinks2 "${WORK}/vpclinks2.json" \
   --slurpfile fns "${WORK}/fns.json" --slurpfile fnurls "${WORK}/fnurls.json" --slurpfile fnpols "${WORK}/fnpols.json" \
+  --slurpfile cf "${WORK}/cf.json" \
   --slurpfile errors <(jq -s '.' "${ERRORS}") \
   '{
     schemaVersion: 1,
@@ -318,6 +330,7 @@ jq -n \
     + (if ($restapis[0] | length) > 0 then {apigateway: {RestApis: ($restapis[0] | map(del(.. | nulls))), VpcLinks: [($vpclinks1[0].items // [])[] | {id, name, targetArns, status}]}} else {} end)
     + (if ($httpapis[0] | length) > 0 then {apigatewayv2: {Apis: ($httpapis[0] | map(del(.. | nulls))), VpcLinks: [($vpclinks2[0].Items // [])[] | {VpcLinkId, Name, SubnetIds, SecurityGroupIds, VpcLinkStatus}]}} else {} end)
     + (if ($fnurls[0] | length) > 0 then {lambda: ({Functions: ($fns[0].Functions | map(del(.. | nulls))), FunctionUrlConfigs: $fnurls[0]} + (if $fnpols[0] == null then {} else {Policies: $fnpols[0]} end))} else {} end)
+    + (if ($cf[0] | length) > 0 then {cloudfront: {Distributions: $cf[0]}} else {} end)
     + (if ($errors[0] | length) > 0 then {errors: $errors[0]} else {} end)' > "${OUT}"
 
 n_err="$(wc -l < "${ERRORS}" | tr -d ' ')"

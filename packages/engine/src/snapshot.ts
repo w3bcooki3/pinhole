@@ -334,12 +334,17 @@ export interface RawLoadBalancer {
   IpAddressType?: string;
   /** "on" or "off". */
   EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic?: string;
+  /** The load balancer's public name, which a CloudFront origin names it by. */
+  DNSName?: string;
 }
 
 export interface RawAction {
   Type?: string;
   TargetGroupArn?: string;
   ForwardConfig?: { TargetGroups?: { TargetGroupArn?: string }[] };
+  /** Application Load Balancers: sign in through an OpenID Connect provider or a Cognito user pool before the next action. */
+  AuthenticateOidcConfig?: { Issuer?: string };
+  AuthenticateCognitoConfig?: { UserPoolArn?: string };
 }
 
 export interface RawListener {
@@ -353,7 +358,11 @@ export interface RawListener {
 export interface RawListenerRule {
   RuleArn?: string;
   ListenerArn?: string;
+  /** The listener's default actions, repeated by DescribeRules. */
+  IsDefault?: boolean;
   Actions?: RawAction[];
+  /** Only the header a rule requires is read (a secret header CloudFront adds); its values are not. */
+  Conditions?: { Field?: string; HttpHeaderConfig?: { HttpHeaderName?: string } }[];
 }
 
 export interface RawTargetGroup {
@@ -481,8 +490,31 @@ export interface Snapshot {
     /** GetPolicy output (the policy JSON text), keyed by function ARN. A function with a URL and no entry here has no policy. */
     Policies?: Record<string, string>;
   };
+  /** CloudFront distributions (ListDistributions; CloudFront is global, so every distribution of the account). */
+  cloudfront?: { Distributions?: RawDistribution[] };
   /** API calls that failed during collection. */
   errors?: { api: string; message: string }[];
+}
+
+/** A CloudFront distribution as ListDistributions gives it: what matters here is where it fetches from. */
+export interface RawDistribution {
+  Id: string;
+  ARN?: string;
+  DomainName?: string;
+  Enabled?: boolean;
+  /** The web ACL (AWS WAF) in front of the distribution, if any. */
+  WebACLId?: string;
+  Aliases?: { Items?: string[] };
+  Origins?: {
+    Items?: {
+      Id?: string;
+      DomainName?: string;
+      CustomOriginConfig?: { OriginProtocolPolicy?: string; HTTPPort?: number; HTTPSPort?: number };
+      VpcOriginConfig?: { VpcOriginId?: string };
+      /** The headers CloudFront adds to origin requests: names only; the values are often a shared secret and are not collected. */
+      CustomHeaders?: { Items?: { HeaderName?: string }[] };
+    }[];
+  };
 }
 
 export class SnapshotError extends Error {}
@@ -501,7 +533,7 @@ export function assertSnapshot(value: unknown): asserts value is Snapshot {
       `Unsupported snapshot schemaVersion ${JSON.stringify(v.schemaVersion)}; this build reads version ${SNAPSHOT_SCHEMA_VERSION}.`,
     );
   }
-  for (const key of ['ec2', 'elbv2', 'elb', 'networkFirewall', 'apigateway', 'apigatewayv2', 'lambda'] as const) {
+  for (const key of ['ec2', 'elbv2', 'elb', 'networkFirewall', 'apigateway', 'apigatewayv2', 'lambda', 'cloudfront'] as const) {
     if (v[key] !== undefined && (typeof v[key] !== 'object' || v[key] === null || Array.isArray(v[key]))) {
       throw new SnapshotError(`Snapshot field "${key}" must be an object.`);
     }
@@ -551,7 +583,10 @@ const PERM = obj({
   PrefixListIds: arr(obj({ PrefixListId: 'str', Description: 'text' })),
   UserIdGroupPairs: arr(obj({ GroupId: 'str', VpcId: 'str', VpcPeeringConnectionId: 'str', Description: 'text' })),
 }, ['IpProtocol']);
-const ACTION = obj({ Type: 'str', TargetGroupArn: ARN, ForwardConfig: obj({ TargetGroups: arr(obj({ TargetGroupArn: ARN })) }) });
+const ACTION = obj({
+  Type: 'str', TargetGroupArn: ARN, ForwardConfig: obj({ TargetGroups: arr(obj({ TargetGroupArn: ARN })) }),
+  AuthenticateOidcConfig: obj({ Issuer: 'str' }), AuthenticateCognitoConfig: obj({ UserPoolArn: ARN }),
+});
 const ROUTE = obj({
   DestinationCidrBlock: 'str', DestinationIpv6CidrBlock: 'str', DestinationPrefixListId: 'str', GatewayId: 'str', NatGatewayId: 'str',
   VpcPeeringConnectionId: 'str', TransitGatewayId: 'str', NetworkInterfaceId: 'str', InstanceId: 'str', EgressOnlyInternetGatewayId: 'str',
@@ -600,9 +635,9 @@ const SNAPSHOT: Spec = obj({
     VpcEndpointConnections: arr(obj({ ServiceId: 'str', VpcEndpointId: 'str', VpcEndpointOwner: 'str', VpcEndpointState: 'str', VpcEndpointRegion: 'str' })),
   }),
   elbv2: obj({
-    LoadBalancers: arr(obj({ LoadBalancerArn: ARN, LoadBalancerName: 'text', Type: 'str', Scheme: 'str', VpcId: 'str', AvailabilityZones: arr(obj({ SubnetId: 'str', ZoneName: 'str' })), SecurityGroups: arr('str'), IpAddressType: 'str', EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic: 'str' }, ['LoadBalancerArn'])),
+    LoadBalancers: arr(obj({ LoadBalancerArn: ARN, LoadBalancerName: 'text', Type: 'str', Scheme: 'str', VpcId: 'str', AvailabilityZones: arr(obj({ SubnetId: 'str', ZoneName: 'str' })), SecurityGroups: arr('str'), IpAddressType: 'str', EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic: 'str', DNSName: 'str' }, ['LoadBalancerArn'])),
     Listeners: arr(obj({ ListenerArn: ARN, LoadBalancerArn: ARN, Port: 'port', Protocol: 'str', DefaultActions: arr(ACTION) }, ['ListenerArn', 'LoadBalancerArn'])),
-    Rules: arr(obj({ RuleArn: ARN, ListenerArn: ARN, Actions: arr(ACTION) })),
+    Rules: arr(obj({ RuleArn: ARN, ListenerArn: ARN, IsDefault: 'bool', Actions: arr(ACTION), Conditions: arr(obj({ Field: 'str', HttpHeaderConfig: obj({ HttpHeaderName: 'str' }) })) })),
     TargetGroups: arr(obj({ TargetGroupArn: ARN, TargetGroupName: 'text', Protocol: 'str', Port: 'port', TargetType: 'str', VpcId: 'str', HealthCheckPort: 'str', LoadBalancerArns: arr(ARN) }, ['TargetGroupArn'])),
     TargetHealth: { map: arr(obj({ Target: obj({ Id: 'str', Port: 'port', AvailabilityZone: 'str' }), TargetHealth: obj({ State: 'str' }) })) },
     TargetGroupAttributes: { map: arr(obj({ Key: 'str', Value: 'text' })) },
@@ -684,6 +719,17 @@ const SNAPSHOT: Spec = obj({
     Functions: arr(obj({ FunctionName: 'text', FunctionArn: ARN, VpcConfig: obj({ VpcId: 'str', SubnetIds: arr('str'), SecurityGroupIds: arr('str') }) }, ['FunctionName', 'FunctionArn'])),
     FunctionUrlConfigs: arr(obj({ FunctionArn: ARN, FunctionUrl: 'text', AuthType: 'str', Cors: obj({ AllowOrigins: arr('text') }) }, ['FunctionArn', 'FunctionUrl'])),
     Policies: { map: 'policy' },
+  }),
+  cloudfront: obj({
+    Distributions: arr(obj({
+      Id: 'str', ARN: ARN, DomainName: 'str', Enabled: 'bool', WebACLId: 'str', Aliases: obj({ Items: arr('str') }),
+      Origins: obj({ Items: arr(obj({
+        Id: 'text', DomainName: 'str',
+        CustomOriginConfig: obj({ OriginProtocolPolicy: 'str', HTTPPort: 'port', HTTPSPort: 'port' }),
+        VpcOriginConfig: obj({ VpcOriginId: 'str' }),
+        CustomHeaders: obj({ Items: arr(obj({ HeaderName: 'str' })) }),
+      })) }),
+    }, ['Id'])),
   }),
   // Error text comes from AWS and may hold any character; it is only ever shown as text.
   errors: arr(obj({ api: 'text', message: 'msg' }), 10_000),
